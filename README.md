@@ -15,6 +15,22 @@ renders from the same viewpoints. All novel views come from the exported Gaussia
 
 [Build](#build) · [Run](#use) · [C++ integration](#use-as-a-library) · [Reproduce the benchmarks](docs/benchmark.md)
 
+## From Reconstruction to Simulation
+
+Phase Reconstruction is the open-source reconstruction
+component of [PhaseTransition](https://chanchoen.github.io/PhaseTransition/),
+a desktop application that turns real-world captures into
+interactive, simulation-ready 3D environments.
+
+- Semantic 3D Scene Graph
+- Object and relationship inference
+- Physics-based interaction
+- Robot and sensor simulation
+- USD export for NVIDIA Isaac Sim
+
+[Watch Demo](https://chanchoen.github.io/PhaseTransition/) |
+[Download PhaseTransition](https://github.com/chanchoen/PhaseTransition/releases/latest)
+
 ## Performance
 
 ### From photographs to splats
