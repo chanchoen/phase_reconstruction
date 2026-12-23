@@ -1,0 +1,106 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "feature_extraction/scale_space_gradient.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = PHASE_SFM_ORIENTATION_BINDING) writeonly buffer
+    OrientationBuffer {
+  float orientations[];
+};
+
+const int kOrientationBinCount = 36;
+const float kOrientationWindowFactor = 1.5;
+const float kOrientationRadiusFactor = 3.0;
+const float kOrientationRadiusMargin = 0.6;
+const int kOrientationSmoothingCount = 6;
+const float kOrientationPeakFraction = 0.8;
+
+void AccumulateOrientationHistogram(uint keypoint, vec2 position, ivec2 center,
+                                    out float histogram[kOrientationBinCount]) {
+  const int width = int(constants.width);
+  const int height = int(constants.height);
+  const uint level_base = ReadKeypointLevelBase(keypoint);
+  const float window_sigma = kOrientationWindowFactor * ReadKeypointSigma(keypoint);
+  const int radius = max(int(floor(kOrientationRadiusFactor * window_sigma)), 1);
+  for (int bin = 0; bin < kOrientationBinCount; ++bin) {
+    histogram[bin] = 0.0;
+  }
+  const float max_squared_radius = float(radius * radius) + kOrientationRadiusMargin;
+  for (int row_step = max(-radius, -center.y); row_step <= min(radius, height - 1 - center.y);
+       ++row_step) {
+    for (int column_step = max(-radius, -center.x);
+         column_step <= min(radius, width - 1 - center.x); ++column_step) {
+      const vec2 delta = vec2(center + ivec2(column_step, row_step)) - position;
+      const float squared_radius = dot(delta, delta);
+      if (squared_radius >= max_squared_radius) {
+        continue;
+      }
+      const vec2 gradient = CalculateGradientMagnitudeAndAngle(
+          level_base, center.x + column_step, center.y + row_step);
+      const float weight =
+          gradient.x * exp(-squared_radius / (2.0 * window_sigma * window_sigma));
+      const float bin_position = float(kOrientationBinCount) * gradient.y / kTwoPi;
+      const int bin = int(floor(bin_position - 0.5));
+      const float bin_fraction = bin_position - float(bin) - 0.5;
+      histogram[(bin + kOrientationBinCount) % kOrientationBinCount] +=
+          (1.0 - bin_fraction) * weight;
+      histogram[(bin + 1) % kOrientationBinCount] += bin_fraction * weight;
+    }
+  }
+}
+
+void SmoothOrientationHistogram(inout float histogram[kOrientationBinCount]) {
+  for (int iteration = 0; iteration < kOrientationSmoothingCount; ++iteration) {
+    const float first = histogram[0];
+    float previous = histogram[kOrientationBinCount - 1];
+    for (int bin = 0; bin < kOrientationBinCount; ++bin) {
+      const float next = bin + 1 < kOrientationBinCount ? histogram[bin + 1] : first;
+      const float smoothed = (previous + histogram[bin] + next) / 3.0;
+      previous = histogram[bin];
+      histogram[bin] = smoothed;
+    }
+  }
+}
+
+void WriteOrientationPeaks(uint first_slot, float histogram[kOrientationBinCount]) {
+  float peak = 0.0;
+  for (int bin = 0; bin < kOrientationBinCount; ++bin) {
+    peak = max(peak, histogram[bin]);
+  }
+  uint slot = 0u;
+  for (int bin = 0; bin < kOrientationBinCount && slot < kFeaturesPerKeypoint; ++bin) {
+    const float value = histogram[bin];
+    const float before = histogram[(bin + kOrientationBinCount - 1) % kOrientationBinCount];
+    const float after = histogram[(bin + 1) % kOrientationBinCount];
+    if (value > kOrientationPeakFraction * peak && value > before && value > after) {
+      const float bin_offset = -0.5 * (after - before) / (after + before - 2.0 * value);
+      orientations[first_slot + slot] =
+          kTwoPi * (float(bin) + bin_offset + 0.5) / float(kOrientationBinCount);
+      ++slot;
+    }
+  }
+}
+
+void main() {
+  if (gl_GlobalInvocationID.x >= constants.item_count) {
+    return;
+  }
+  const uint keypoint = constants.item_offset + gl_GlobalInvocationID.x;
+  const uint first_slot = keypoint * kFeaturesPerKeypoint;
+  for (uint slot = 0u; slot < kFeaturesPerKeypoint; ++slot) {
+    orientations[first_slot + slot] = kNoOrientation;
+  }
+  const int width = int(constants.width);
+  const int height = int(constants.height);
+  const vec2 position = ReadKeypointPosition(keypoint);
+  const ivec2 center = ivec2(floor(position + 0.5));
+  if (center.x < 0 || center.x > width - 1 || center.y < 0 || center.y > height - 1) {
+    return;
+  }
+  float histogram[kOrientationBinCount];
+  AccumulateOrientationHistogram(keypoint, position, center, histogram);
+  SmoothOrientationHistogram(histogram);
+  WriteOrientationPeaks(first_slot, histogram);
+}

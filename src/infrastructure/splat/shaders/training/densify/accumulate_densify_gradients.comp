@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/densify/densify_common.glsl"
+
+#define DEVICE_COUNT_BINDING 3
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer MeanPixelBuffer {
+  float mean_pixels[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer SortedSlotBuffer {
+  int sorted_slots[];
+};
+layout(std430, set = 0, binding = 2) buffer DensifyBuffer {
+  float densify[];
+};
+
+layout(push_constant, std430) uniform AccumulateConstants {
+  uint count;
+  float half_width;
+  float half_height;
+  uint entry_capacity;
+}
+constants;
+
+void main() {
+  const uint index = gl_GlobalInvocationID.x;
+  const uint n = constants.count;
+  if (index >= n || sorted_slots[index] < 0 ||
+      IsEntryOverflow(constants.entry_capacity)) {
+    return;
+  }
+  const vec2 gradient = vec2(mean_pixels[index] * constants.half_width,
+                             mean_pixels[n + index] * constants.half_height);
+  densify[kDensifyGradientSum * n + index] += length(gradient);
+  densify[kDensifyVisible * n + index] += 1.0;
+}

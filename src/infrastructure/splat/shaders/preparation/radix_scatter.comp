@@ -1,0 +1,154 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+#include "preparation/preparation_types.glsl"
+
+#define DEVICE_COUNT_BINDING 6
+#include "preparation/device_counts.glsl"
+
+const uint kVirtualGroupSize = 32u;
+const uint kVirtualGroupCount = kThreadgroupSize / kVirtualGroupSize;
+const uint kMinimumBallotSubgroupSize = kThreadgroupSize / kVirtualGroupCount;
+const uint kNoDigit = 0xffffffffu;
+const uint kCountBits = 16u;
+const uint kCountMask = (1u << kCountBits) - 1u;
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer KeyInBuffer {
+  uint keys_in[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer ValueInBuffer {
+  uint values_in[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer OffsetBuffer {
+  uint offsets[];
+};
+layout(std430, set = 0, binding = 4) writeonly buffer KeyOutBuffer {
+  uint keys_out[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer ValueOutBuffer {
+  uint values_out[];
+};
+
+layout(push_constant, std430) uniform RadixConstants {
+  GpuRadixParameters parameters;
+}
+constants;
+
+shared uint round_digits[kThreadgroupSize];
+shared uint group_digit_counts[kVirtualGroupCount][kRadixBinCount];
+shared uint group_digit_starts[kVirtualGroupCount][kRadixBinCount];
+shared uint scatter_subgroup_size;
+shared uint scatter_is_subgroup_path;
+
+void ScatterWithSubgroups(uint local, uint group, uint count) {
+  const uint position = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
+  uint running = 0u;
+  for (uint round = 0u; round < kItemsPerThread; ++round) {
+    const uint tag = (round + 1u) << kCountBits;
+    const uint element = group * kBlockSize + round * kThreadgroupSize + position;
+    const bool is_valid = element < count;
+    const uint key = is_valid ? keys_in[element] : 0u;
+    const uint digit = (key >> constants.parameters.shift) & (kRadixBinCount - 1u);
+    uvec4 same_digit = subgroupBallot(is_valid);
+    for (uint bit = 0u; bit < 8u; ++bit) {
+      const bool is_set = ((digit >> bit) & 1u) != 0u;
+      const uvec4 set_lanes = subgroupBallot(is_set);
+      same_digit &= is_set ? set_lanes : ~set_lanes;
+    }
+    const uint rank_in_group = subgroupBallotExclusiveBitCount(same_digit);
+    if (is_valid && rank_in_group == 0u) {
+      group_digit_counts[gl_SubgroupID][digit] = tag | subgroupBallotBitCount(same_digit);
+    }
+    barrier();
+
+    for (uint subgroup = 0u; subgroup < gl_NumSubgroups; ++subgroup) {
+      const uint tagged = group_digit_counts[subgroup][local];
+      group_digit_starts[subgroup][local] = running;
+      running += (tagged & ~kCountMask) == tag ? (tagged & kCountMask) : 0u;
+    }
+    barrier();
+
+    if (is_valid) {
+      const uint slot = offsets[digit * constants.parameters.block_count + group] +
+                        group_digit_starts[gl_SubgroupID][digit] + rank_in_group;
+      keys_out[slot] = key;
+      values_out[slot] = values_in[element];
+    }
+  }
+}
+
+void ScatterWithSharedRanks(uint local, uint group, uint count) {
+  const uint virtual_group = local / kVirtualGroupSize;
+  const uint group_first = virtual_group * kVirtualGroupSize;
+  uint running = 0u;
+  for (uint round = 0u; round < kItemsPerThread; ++round) {
+    for (uint group_index = 0u; group_index < kVirtualGroupCount; ++group_index) {
+      group_digit_counts[group_index][local] = 0u;
+    }
+    const uint element = group * kBlockSize + round * kThreadgroupSize + local;
+    const bool is_valid = element < count;
+    const uint key = is_valid ? keys_in[element] : 0u;
+    const uint digit = (key >> constants.parameters.shift) & (kRadixBinCount - 1u);
+    round_digits[local] = is_valid ? digit : kNoDigit;
+    barrier();
+
+    uint rank_in_group = 0u;
+    uint digit_count_in_group = 0u;
+    if (is_valid) {
+      for (uint lane = group_first; lane < group_first + kVirtualGroupSize; ++lane) {
+        const bool is_same = round_digits[lane] == digit;
+        rank_in_group += (is_same && lane < local) ? 1u : 0u;
+        digit_count_in_group += is_same ? 1u : 0u;
+      }
+      if (rank_in_group == 0u) {
+        group_digit_counts[virtual_group][digit] = digit_count_in_group;
+      }
+    }
+    barrier();
+
+    uint digit_running = running;
+    for (uint group_index = 0u; group_index < kVirtualGroupCount; ++group_index) {
+      const uint count = group_digit_counts[group_index][local];
+      group_digit_counts[group_index][local] = digit_running;
+      digit_running += count;
+    }
+    running = digit_running;
+    barrier();
+
+    if (is_valid) {
+      const uint slot = offsets[digit * constants.parameters.block_count + group] +
+                        group_digit_counts[virtual_group][digit] + rank_in_group;
+      keys_out[slot] = key;
+      values_out[slot] = values_in[element];
+    }
+    barrier();
+  }
+}
+
+void main() {
+  const uint local = gl_LocalInvocationIndex;
+  const uint group = gl_WorkGroupID.x;
+  for (uint group_index = 0u; group_index < kVirtualGroupCount; ++group_index) {
+    group_digit_counts[group_index][local] = 0u;
+  }
+  if (local == 0u) {
+    scatter_subgroup_size = gl_SubgroupSize;
+    scatter_is_subgroup_path = 1u;
+  }
+  barrier();
+  if (gl_SubgroupSize != scatter_subgroup_size || gl_SubgroupSize < kMinimumBallotSubgroupSize ||
+      gl_NumSubgroups * gl_SubgroupSize != kThreadgroupSize) {
+    atomicAnd(scatter_is_subgroup_path, 0u);
+  }
+  barrier();
+  const uint count = ResolveCount(constants.parameters.count, constants.parameters.count_slot);
+  if (scatter_is_subgroup_path != 0u) {
+    ScatterWithSubgroups(local, group, count);
+  } else {
+    ScatterWithSharedRanks(local, group, count);
+  }
+}

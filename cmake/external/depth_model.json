@@ -1,0 +1,11 @@
+{
+  "repository": "chanchoen/phase_reconstruction",
+  "tag": "models-depth-anything-3-small-v1",
+  "title": "Depth model: Depth Anything 3 Small (ONNX)",
+  "packages": {
+    "int8-weights": {
+      "url": "https://github.com/chanchoen/phase_reconstruction/releases/download/models-depth-anything-3-small-v1/depth_anything_3_small_int8-weights.zip",
+      "sha256": "94b120fd3d0e62a1ec61bb2c2d589337f86c16f797621ffc4adbd2e91689cf2d"
+    }
+  }
+}

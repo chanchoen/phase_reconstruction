@@ -1,0 +1,100 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "common/correctly_rounded.glsl"
+#include "common/splat_contract.glsl"
+#include "training/raster/splat_backward_contract.glsl"
+
+#include "training/raster/backward_chunk.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SplatBuffer {
+  GpuSplat splats[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer TileOffsetBuffer {
+  int tile_offsets[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer TileSplatBuffer {
+  int tile_splats[];
+};
+layout(std430, set = 0, binding = 3) writeonly buffer CheckpointBuffer {
+  vec4 checkpoints[];
+};
+layout(std430, set = 0, binding = 4) writeonly buffer PixelFinalBuffer {
+  vec4 pixel_finals[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer PixelLastBuffer {
+  int pixel_lasts[];
+};
+
+layout(push_constant, std430) uniform CheckpointConstants {
+  layout(offset = 0) GpuCompositingParameters parameters;
+  layout(offset = 44) int band_row_begin;
+  layout(offset = 48) int band_row_end;
+}
+constants;
+
+shared GpuSplat chunk_splats[kChunk];
+shared uint active_count;
+
+void main() {
+  const GpuCompositingParameters parameters = constants.parameters;
+  const int local_index = int(gl_LocalInvocationIndex);
+  const int group_x = int(gl_WorkGroupID.x);
+  const int group_y = int(gl_WorkGroupID.y);
+  const int tile_row = group_y + constants.band_row_begin;
+  const int tile = tile_row * parameters.tile_count_x + group_x;
+  const int band_tile = group_y * parameters.tile_count_x + group_x;
+  const int x = group_x * kTileSize + local_index % kTileSize;
+  const int y = tile_row * kTileSize + local_index / kTileSize;
+  const bool is_inside = x < parameters.image_width && y < parameters.image_height;
+  precise float center_x = float(x) + 0.5;
+  precise float center_y = float(y) + 0.5;
+  const int begin = tile_offsets[tile];
+  const int end = tile_offsets[tile + 1];
+  const int checkpoint_base = begin / kChunk + band_tile;
+
+  PixelAccumulator accumulator = PixelAccumulator(0.0, 0.0, 0.0, 1.0);
+  int last = -1;
+  bool is_done = !is_inside;
+  for (int chunk_begin = begin; chunk_begin < end; chunk_begin += kChunk) {
+    barrier();
+    if (local_index == 0) {
+      active_count = 0u;
+    }
+    if (local_index < min(kChunk, end - chunk_begin)) {
+      chunk_splats[local_index] = splats[tile_splats[chunk_begin + local_index]];
+    }
+    barrier();
+    if (!is_done) {
+      atomicAdd(active_count, 1u);
+    }
+    barrier();
+    if (active_count == 0u) {
+      break;
+    }
+    if (is_done) {
+      continue;
+    }
+    checkpoints[(checkpoint_base + (chunk_begin - begin) / kChunk) * kTilePixels + local_index] =
+        vec4(accumulator.red, accumulator.green, accumulator.blue, accumulator.transmittance);
+    const int chunk_end = min(end, chunk_begin + kChunk);
+    for (int entry = chunk_begin; entry < chunk_end; ++entry) {
+      const SplatPixelAlpha pixel_alpha = EvaluateSplatPixelAlpha(
+          chunk_splats[entry - chunk_begin], x, y, center_x, center_y, parameters);
+      if (!pixel_alpha.is_contributing) {
+        continue;
+      }
+      last = entry;
+      AccumulateFrontToBack(accumulator, chunk_splats[entry - chunk_begin], pixel_alpha.alpha);
+      if (accumulator.transmittance < parameters.transmittance_epsilon) {
+        is_done = true;
+        break;
+      }
+    }
+  }
+  pixel_finals[band_tile * kTilePixels + local_index] =
+      vec4(accumulator.red, accumulator.green, accumulator.blue, accumulator.transmittance);
+  pixel_lasts[band_tile * kTilePixels + local_index] = last;
+}

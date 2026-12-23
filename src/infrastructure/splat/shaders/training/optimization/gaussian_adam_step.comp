@@ -1,0 +1,84 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "common/correctly_rounded.glsl"
+#include "training/optimization/gaussian_parameter_update.glsl"
+#include "common/sh_basis.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer ParameterBuffer {
+  float parameters[];
+};
+layout(std430, set = 0, binding = 1) buffer MomentBuffer {
+  uint moments[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer GradientBuffer {
+  float gradients[];
+};
+layout(std430, set = 0, binding = 5) readonly buffer LearningRateBuffer {
+  float learning_rates[];
+};
+
+layout(push_constant, std430) uniform GaussianAdamConstants {
+  GpuGaussianAdamParameters settings;
+}
+constants;
+
+const uint kColorColumn = 11u;
+const uint kViewDirectionColumn = 14u;
+
+void main() {
+  const uint index = gl_GlobalInvocationID.x;
+  const uint count = constants.settings.count;
+  if (index < count) {
+    float basis[16];
+    const vec3 direction = vec3(gradients[kViewDirectionColumn * count + index],
+                                gradients[(kViewDirectionColumn + 1u) * count + index],
+                                gradients[(kViewDirectionColumn + 2u) * count + index]);
+    ShBasisValues(direction, int(constants.settings.sh_degree_plus_one) - 1, basis);
+    const vec3 color_gradient = vec3(gradients[kColorColumn * count + index],
+                                     gradients[(kColorColumn + 1u) * count + index],
+                                     gradients[(kColorColumn + 2u) * count + index]);
+    for (uint column = 0u; column < constants.settings.column_count; ++column) {
+      const uint element = column * count + index;
+      float gradient = 0.0;
+      if (column >= kColorColumn) {
+        const uint coefficient = column - kColorColumn;
+        precise float rebuilt = basis[coefficient / 3u] * color_gradient[coefficient % 3u];
+        gradient = rebuilt;
+      } else {
+        gradient = gradients[element];
+      }
+      const uint packed = moments[element];
+      precise float first = constants.settings.beta1 * BFloat16Low(packed) +
+                            constants.settings.one_minus_beta1 * gradient;
+      precise float second = constants.settings.beta2 * BFloat16High(packed) +
+                             (constants.settings.one_minus_beta2 * gradient) * gradient;
+      moments[element] =
+          PackBFloat16Stochastic(first, second, RoundingNoise(element, constants.settings.step));
+      precise float corrected_first = DivideRn(first, constants.settings.first_bias_correction);
+      precise float corrected_second = DivideRn(second, constants.settings.second_bias_correction);
+      precise float updated =
+          parameters[element] - DivideRn(learning_rates[column] * corrected_first,
+                                             SqrtRn(corrected_second) + constants.settings.epsilon);
+      parameters[element] = updated;
+    }
+    const uint rotation = kRotationColumn * count + index;
+    const float w = parameters[rotation];
+    const float x = parameters[rotation + count];
+    const float y = parameters[rotation + 2u * count];
+    const float z = parameters[rotation + 3u * count];
+    precise float norm = SqrtRn(w * w + x * x + y * y + z * z);
+    if (norm > 1e-12 && IsFinite(norm)) {
+      precise float unit_w = DivideRn(w, norm);
+      precise float unit_x = DivideRn(x, norm);
+      precise float unit_y = DivideRn(y, norm);
+      precise float unit_z = DivideRn(z, norm);
+      parameters[rotation] = unit_w;
+      parameters[rotation + count] = unit_x;
+      parameters[rotation + 2u * count] = unit_y;
+      parameters[rotation + 3u * count] = unit_z;
+    }
+  }
+}

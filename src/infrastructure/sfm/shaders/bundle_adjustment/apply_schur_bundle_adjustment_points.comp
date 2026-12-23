@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "bundle_adjustment/bundle_adjustment_products.glsl"
+
+#include "common/apply_schur_points.glsl"

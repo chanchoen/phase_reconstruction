@@ -1,0 +1,72 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "common/splat_contract.glsl"
+#include "training/raster/splat_backward_contract.glsl"
+
+#define DEVICE_COUNT_BINDING 3
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer EntryOffsetBuffer {
+  uint entry_offsets[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer TileEntryGradientBuffer {
+  GpuSplatScreenGradient tile_entry_gradients[];
+};
+layout(std430, set = 0, binding = 2) buffer ScreenGradientBuffer {
+  GpuSplatScreenGradient screen_gradients[];
+};
+
+layout(push_constant, std430) uniform AccumulateConstants {
+  layout(offset = 0) GpuCompositingParameters parameters;
+  layout(offset = 44) int band_row_begin;
+  layout(offset = 48) int band_row_end;
+  layout(offset = 52) int is_first;
+  layout(offset = 56) int entry_count;
+}
+constants;
+
+void main() {
+  const GpuCompositingParameters parameters = constants.parameters;
+  const int sorted_index = int(gl_GlobalInvocationID.x);
+  const int splat_count = int(ResolveCount(uint(parameters.splat_count), kVisibleCountSlot));
+  const int entry_count = int(ResolveCount(uint(constants.entry_count), kEntryCountSlot));
+  if (sorted_index >= splat_count) {
+    return;
+  }
+  const GpuSplatScreenGradient start =
+      constants.is_first != 0
+          ? GpuSplatScreenGradient(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+          : screen_gradients[sorted_index];
+  precise float sum_mean_x = start.mean_x;
+  precise float sum_mean_y = start.mean_y;
+  precise float sum_conic_a = start.conic_a;
+  precise float sum_conic_b = start.conic_b;
+  precise float sum_conic_c = start.conic_c;
+  precise float sum_opacity = start.opacity;
+  precise float sum_color_red = start.color_red;
+  precise float sum_color_green = start.color_green;
+  precise float sum_color_blue = start.color_blue;
+  const int begin = min(int(entry_offsets[sorted_index]), entry_count);
+  const int end = sorted_index + 1 < splat_count
+                      ? min(int(entry_offsets[sorted_index + 1]), entry_count)
+                      : entry_count;
+  for (int entry = begin; entry < end; ++entry) {
+    const GpuSplatScreenGradient partial = tile_entry_gradients[entry];
+    sum_color_red += partial.color_red;
+    sum_color_green += partial.color_green;
+    sum_color_blue += partial.color_blue;
+    sum_opacity += partial.opacity;
+    sum_conic_a += partial.conic_a;
+    sum_conic_b += partial.conic_b;
+    sum_conic_c += partial.conic_c;
+    sum_mean_x += partial.mean_x;
+    sum_mean_y += partial.mean_y;
+  }
+  screen_gradients[sorted_index] =
+      GpuSplatScreenGradient(sum_mean_x, sum_mean_y, sum_conic_a, sum_conic_b, sum_conic_c,
+                             sum_opacity, sum_color_red, sum_color_green, sum_color_blue);
+}

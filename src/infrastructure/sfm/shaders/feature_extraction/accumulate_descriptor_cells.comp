@@ -1,0 +1,91 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "feature_extraction/scale_space_gradient.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = PHASE_SFM_ORIENTATION_BINDING) readonly buffer
+    OrientationBuffer {
+  float orientations[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_DESCRIPTOR_BIN_BINDING) writeonly buffer
+    DescriptorBinBuffer {
+  float descriptor_bins[];
+};
+
+const float kDescriptorMagnification = 3.0;
+const float kDescriptorWindowSigma = 2.0;
+const float kSquareRootOfTwo = 1.4142135623730951;
+
+void AccumulateCellBins(uint keypoint, uint cell, float orientation,
+                        out float bins[kAngularBinCount]) {
+  const int width = int(constants.width);
+  const int height = int(constants.height);
+  const vec2 position = ReadKeypointPosition(keypoint);
+  const uint level_base = ReadKeypointLevelBase(keypoint);
+  const ivec2 center = ivec2(floor(position + 0.5));
+  const float sine = sin(orientation);
+  const float cosine = cos(orientation);
+  const float bin_size = kDescriptorMagnification * ReadKeypointSigma(keypoint) + kFloatEpsilon;
+  const int radius =
+      int(floor(kSquareRootOfTwo * bin_size * float(kSpatialBinCount + 1u) / 2.0 + 0.5));
+  const vec2 cell_center = vec2(float(cell % kSpatialBinCount), float(cell / kSpatialBinCount)) -
+                           0.5 * float(kSpatialBinCount - 1u);
+  const vec2 cell_position =
+      position + bin_size * vec2(cosine * cell_center.x - sine * cell_center.y,
+                                 sine * cell_center.x + cosine * cell_center.y);
+  const float cell_extent = bin_size * (abs(cosine) + abs(sine));
+  const ivec2 first = max(ivec2(ceil(cell_position - cell_extent)),
+                          max(center - radius, ivec2(1)));
+  const ivec2 last = min(ivec2(floor(cell_position + cell_extent)),
+                         min(center + radius, ivec2(width, height) - 2));
+  for (uint bin = 0u; bin < kAngularBinCount; ++bin) {
+    bins[bin] = 0.0;
+  }
+  for (int y = first.y; y <= last.y; ++y) {
+    for (int x = first.x; x <= last.x; ++x) {
+      const vec2 delta = vec2(float(x), float(y)) - position;
+      const vec2 normalized = vec2(cosine * delta.x + sine * delta.y,
+                                   -sine * delta.x + cosine * delta.y) /
+                              bin_size;
+      const vec2 cell_weights = 1.0 - abs(normalized - cell_center);
+      if (cell_weights.x <= 0.0 || cell_weights.y <= 0.0) {
+        continue;
+      }
+      const vec2 gradient = CalculateGradientMagnitudeAndAngle(level_base, x, y);
+      float angle = gradient.y - orientation;
+      angle -= kTwoPi * floor(angle / kTwoPi);
+      const float bin_position = float(kAngularBinCount) * angle / kTwoPi;
+      const float bin_floor = floor(bin_position);
+      const float bin_fraction = bin_position - bin_floor;
+      const float weight =
+          gradient.x * cell_weights.x * cell_weights.y *
+          exp(-dot(normalized, normalized) /
+              (2.0 * kDescriptorWindowSigma * kDescriptorWindowSigma));
+      const uint bin = uint(bin_floor) % kAngularBinCount;
+      bins[bin] += weight * (1.0 - bin_fraction);
+      bins[(bin + 1u) % kAngularBinCount] += weight * bin_fraction;
+    }
+  }
+}
+
+void main() {
+  if (gl_GlobalInvocationID.x >= constants.item_count) {
+    return;
+  }
+  const uint cell = gl_GlobalInvocationID.x % kDescriptorCellCount;
+  const uint local_slot = gl_GlobalInvocationID.x / kDescriptorCellCount;
+  const uint keypoint = constants.item_offset + local_slot / kFeaturesPerKeypoint;
+  const uint slot = keypoint * kFeaturesPerKeypoint + local_slot % kFeaturesPerKeypoint;
+  const float orientation = orientations[slot];
+  if (orientation < 0.0) {
+    return;
+  }
+  float bins[kAngularBinCount];
+  AccumulateCellBins(keypoint, cell, orientation, bins);
+  const uint base = (slot * kDescriptorCellCount + cell) * kAngularBinCount;
+  for (uint bin = 0u; bin < kAngularBinCount; ++bin) {
+    descriptor_bins[base + bin] = bins[bin];
+  }
+}

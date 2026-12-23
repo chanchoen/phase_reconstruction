@@ -1,0 +1,95 @@
+{
+ "comment": "Shared PLY content-kind fixtures: the engine (PlyHeaderReader + PlyContentKindCalculator, ctest PlyContentKindCalculator.ClassifiesEverySharedFixtureLikeTheDropDetector) and the drop detector (rust/document/src/import, cargo test) must classify every header alike. 'header' is the file's whole text; both tests write each '<FF>' as the single byte 0xFF (a non-UTF-8 comment).",
+ "cases": [
+  {
+   "name": "splat_binary_le",
+   "header": "ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\nproperty float opacity\nproperty float scale_0\nproperty float scale_1\nproperty float scale_2\nproperty float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\nend_header\n",
+   "kind": "splats"
+  },
+  {
+   "name": "splat_big_endian",
+   "header": "ply\nformat binary_big_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float f_dc_0\nproperty float opacity\nproperty float scale_0\nproperty float rot_0\nend_header\n",
+   "kind": "splats"
+  },
+  {
+   "name": "ascii_colored_points",
+   "header": "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n",
+   "kind": "points"
+  },
+  {
+   "name": "mesh_vertices_and_faces",
+   "header": "ply\nformat binary_little_endian 1.0\ncomment scan mesh\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n",
+   "kind": "points"
+  },
+  {
+   "name": "crlf_comment_obj_info",
+   "header": "ply\r\nformat ascii 1.0\r\ncomment made by a scanner\r\nobj_info scanner 1\r\nelement vertex 1\r\nproperty double x\r\nproperty double y\r\nproperty double z\r\nend_header\r\n",
+   "kind": "points"
+  },
+  {
+   "name": "vertex_after_face",
+   "header": "ply\nformat ascii 1.0\nelement face 0\nproperty list uchar int vertex_indices\nelement vertex 1\nproperty float32 x\nproperty float32 y\nproperty float32 z\nend_header\n",
+   "kind": "points"
+  },
+  {
+   "name": "splat_properties_as_lists",
+   "header": "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty list uchar float f_dc_0\nproperty float opacity\nproperty float scale_0\nproperty float rot_0\nend_header\n",
+   "kind": "points"
+  },
+  {
+   "name": "x_is_a_list",
+   "header": "ply\nformat ascii 1.0\nelement vertex 1\nproperty list uchar float x\nproperty float y\nproperty float z\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "no_z",
+   "header": "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "no_vertex_element",
+   "header": "ply\nformat ascii 1.0\nelement point 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "no_format_line",
+   "header": "ply\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "unknown_scalar_type",
+   "header": "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty half z\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "duplicate_property",
+   "header": "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nproperty float z\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "property_before_element",
+   "header": "ply\nformat ascii 1.0\nproperty float x\nelement vertex 1\nproperty float y\nproperty float z\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "no_end_header",
+   "header": "ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "not_ply",
+   "header": "PLY\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "bad_format_version",
+   "header": "ply\nformat ascii 2.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+   "kind": "unsupported"
+  },
+  {
+   "name": "non_utf8_comment",
+   "header": "ply\nformat ascii 1.0\ncomment caf<FF> scanner\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n",
+   "kind": "points"
+  }
+ ]
+}

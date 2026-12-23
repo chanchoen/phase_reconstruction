@@ -1,0 +1,75 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/raster/backward_chunk.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+const int kThreads = 256;
+
+layout(std430, set = 0, binding = 0) readonly buffer TileOffsetBuffer {
+  int tile_offsets[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer TileChunkOffsetBuffer {
+  int tile_chunk_offsets[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer DispatchBuffer {
+  uint dispatch_groups[];
+};
+
+layout(push_constant, std430) uniform ChunkCountConstants {
+  int band_tile_count;
+  int first_tile;
+  int max_groups_x;
+  int chunks_per_group;
+}
+constants;
+
+shared int scan[kThreads];
+shared int block_base;
+
+int ChunkCount(int band_tile) {
+  if (band_tile >= constants.band_tile_count) {
+    return 0;
+  }
+  const int tile = constants.first_tile + band_tile;
+  const int entries = tile_offsets[tile + 1] - tile_offsets[tile];
+  return (entries + kChunk - 1) / kChunk;
+}
+
+void main() {
+  const int local_index = int(gl_LocalInvocationIndex);
+  if (local_index == 0) {
+    block_base = 0;
+  }
+  barrier();
+  for (int block = 0; block < constants.band_tile_count; block += kThreads) {
+    const int band_tile = block + local_index;
+    const int count = ChunkCount(band_tile);
+    scan[local_index] = count;
+    barrier();
+    for (int stride = 1; stride < kThreads; stride *= 2) {
+      const int addend = local_index >= stride ? scan[local_index - stride] : 0;
+      barrier();
+      scan[local_index] += addend;
+      barrier();
+    }
+    if (band_tile < constants.band_tile_count) {
+      tile_chunk_offsets[band_tile] = block_base + scan[local_index] - count;
+    }
+    barrier();
+    if (local_index == kThreads - 1) {
+      block_base += scan[local_index];
+    }
+    barrier();
+  }
+  if (local_index == 0) {
+    const int total = block_base;
+    tile_chunk_offsets[constants.band_tile_count] = total;
+    const int groups = (total + constants.chunks_per_group - 1) / constants.chunks_per_group;
+    const int groups_x = min(groups, constants.max_groups_x);
+    dispatch_groups[0] = uint(groups_x);
+    dispatch_groups[1] = groups_x > 0 ? uint((groups + groups_x - 1) / groups_x) : 0u;
+    dispatch_groups[2] = 1u;
+  }
+}

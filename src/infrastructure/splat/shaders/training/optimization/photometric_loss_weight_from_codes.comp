@@ -1,0 +1,84 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer WeightCodeBuffer {
+  uint weight_codes[];
+};
+layout(std430, set = 0, binding = 1) buffer ImageBuffer {
+  float images[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer WeightBuffer {
+  float weights[];
+};
+
+layout(push_constant, std430) uniform WeightConstants {
+  int source_width;
+  int source_height;
+  int rows;
+  int cols;
+}
+constants;
+
+const uint kWeightedPlanes = 6u;
+
+float WeightCodeAt(int x, int y) {
+  const uint byte_index = uint(x) * uint(constants.source_height) + uint(y);
+  const uint word = weight_codes[byte_index >> 2u];
+  return float((word >> (8u * (byte_index & 3u))) & 0xffu);
+}
+
+void Span(int index, int source, int target, out float begin, out float end) {
+  begin = float(index) * float(source) / float(target);
+  end = float(index + 1) * float(source) / float(target);
+}
+
+float AreaAverageCode(int row, int col) {
+  if (constants.rows == constants.source_height && constants.cols == constants.source_width) {
+    return WeightCodeAt(col, row);
+  }
+  float row_begin;
+  float row_end;
+  float col_begin;
+  float col_end;
+  Span(row, constants.source_height, constants.rows, row_begin, row_end);
+  Span(col, constants.source_width, constants.cols, col_begin, col_end);
+  const int first_y = int(floor(row_begin));
+  const int last_y = min(constants.source_height, int(ceil(row_end))) - 1;
+  const int first_x = int(floor(col_begin));
+  const int last_x = min(constants.source_width, int(ceil(col_end))) - 1;
+  const float row_span = row_end - row_begin;
+  const float col_span = col_end - col_begin;
+  float value = 0.0;
+  for (int y = first_y; y <= last_y; ++y) {
+    const float row_weight = (min(row_end, float(y + 1)) - max(row_begin, float(y))) / row_span;
+    if (!(row_weight > 0.0)) {
+      continue;
+    }
+    float row_sum = 0.0;
+    for (int x = first_x; x <= last_x; ++x) {
+      const float col_weight = (min(col_end, float(x + 1)) - max(col_begin, float(x))) / col_span;
+      if (col_weight > 0.0) {
+        row_sum += col_weight * WeightCodeAt(x, y);
+      }
+    }
+    value += row_weight * row_sum;
+  }
+  return value;
+}
+
+void main() {
+  const int row = int(gl_GlobalInvocationID.x);
+  const int col = int(gl_GlobalInvocationID.y);
+  if (row >= constants.rows || col >= constants.cols) {
+    return;
+  }
+  const uint plane = uint(constants.rows) * uint(constants.cols);
+  const uint pixel = uint(col) * uint(constants.rows) + uint(row);
+  const float weight = AreaAverageCode(row, col) * (1.0 / 255.0);
+  weights[pixel] = weight;
+  for (uint image_plane = 0u; image_plane < kWeightedPlanes; ++image_plane) {
+    images[image_plane * plane + pixel] *= weight;
+  }
+}

@@ -1,0 +1,56 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/densify/densify_common.glsl"
+
+#define DEVICE_COUNT_BINDING 4
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer EntryOffsetBuffer {
+  uint entry_offsets[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer SortedIndexBuffer {
+  int sorted_indices[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer TileEntryRemovalCostBuffer {
+  float tile_entry_removal_costs[];
+};
+layout(std430, set = 0, binding = 3) buffer DensifyBuffer {
+  float densify[];
+};
+
+layout(push_constant, std430) uniform AccumulateConstants {
+  uint count;
+  uint splat_count;
+  uint entry_count;
+  uint is_first_band;
+}
+constants;
+
+void main() {
+  const uint sorted_index = gl_GlobalInvocationID.x;
+  if (IsEntryOverflow(constants.entry_count)) {
+    return;
+  }
+  const uint splat_count = ResolveCount(constants.splat_count, kVisibleCountSlot);
+  const uint entry_count = ResolveCount(constants.entry_count, kEntryCountSlot);
+  if (sorted_index >= splat_count) {
+    return;
+  }
+  const uint begin = min(entry_offsets[sorted_index], entry_count);
+  const uint end = sorted_index + 1u < splat_count
+                       ? min(entry_offsets[sorted_index + 1u], entry_count)
+                       : entry_count;
+  float sum = 0.0;
+  for (uint entry = begin; entry < end; ++entry) {
+    sum += tile_entry_removal_costs[entry];
+  }
+  const uint n = constants.count;
+  const uint index = uint(sorted_indices[sorted_index]);
+  densify[kRemovalCost * n + index] += sum;
+  if (constants.is_first_band != 0u) {
+    densify[kRemovalViews * n + index] += 1.0;
+  }
+}

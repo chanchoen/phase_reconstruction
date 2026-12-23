@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "bundle_adjustment/bundle_adjustment_observation.glsl"
+
+#include "common/calculate_point_blocks.glsl"

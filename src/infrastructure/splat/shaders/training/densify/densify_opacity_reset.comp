@@ -1,0 +1,29 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/densify/densify_common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer ParameterBuffer {
+  float parameters[];
+};
+layout(std430, set = 0, binding = 1) buffer MomentBuffer {
+  uint moments[];
+};
+
+layout(push_constant, std430) uniform ResetConstants {
+  uint count;
+  float decay;
+}
+constants;
+
+void main() {
+  const uint index = gl_GlobalInvocationID.x;
+  if (index >= constants.count) {
+    return;
+  }
+  const uint element = kParameterOpacityColumn * constants.count + index;
+  parameters[element] = Logit(Sigmoid(parameters[element]) * constants.decay);
+  moments[element] = 0u;
+}

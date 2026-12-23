@@ -1,0 +1,8 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define LINEARIZATION_BINDING PHASE_SFM_CAMERA_LINEARIZATION_BINDING
+
+#include "global_positioning/global_positioning_products.glsl"
+
+#include "common/apply_schur_camera_chunks.glsl"

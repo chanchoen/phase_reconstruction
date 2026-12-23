@@ -1,0 +1,661 @@
+phase_reconstruction
+Third-party notices
+
+This software includes or is derived from the following third-party projects.
+
+--------------------------------------------------------------------------------
+stb (Sean Barrett and contributors)
+https://github.com/nothings/stb
+Commit pinned: 2c980bb59875b0d32144a71867fbdebb2f77cd20
+  Source archive (fetched at configure time, not vendored):
+  https://github.com/nothings/stb/archive/2c980bb59875b0d32144a71867fbdebb2f77cd20.tar.gz
+  SHA-256 9a955b1b49a4410088a2e0ee2a9c057c3c907d0c1d75454144cb980aca0ba515
+  stb_image.h        v2.30  SHA-256 594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3
+  stb_image_write.h  v1.16  SHA-256 cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05
+  LICENSE                   SHA-256 bebfe904b14301657e4e5d655c811d51fd31b97c455b9cc2d8600d6bac6cff63
+  (cmake/external/fetch_content/stb.cmake verifies the three file hashes after populate and fails the
+  configure on a mismatch; until B3-3 the same bytes were vendored under third_party/stb.)
+
+Used in: cmake/external/fetch_content/stb.cmake (fetch and hash check; target phase_external_stb),
+         src/wrapped_external/stb_image_include.h, src/wrapped_external/stb_image_write_include.h,
+         src/core/io/image/stb_implementation.cc (the single implementation unit),
+         src/core/io/image/image_reader.cc, src/core/io/image/image_writer.cc
+
+What is used: the headers are used unmodified. stb_image decodes PNG and JPEG
+(STBI_ONLY_PNG, STBI_ONLY_JPEG, STBI_NO_STDIO); stb_image_write encodes PNG and JPEG
+(STBI_WRITE_NO_STDIO).
+
+stb is dual-licensed; phase_reconstruction uses it under Alternative A (MIT). Full text of the
+LICENSE file at the pinned commit:
+
+This software is available under 2 licenses -- choose whichever you prefer.
+------------------------------------------------------------------------------
+ALTERNATIVE A - MIT License
+Copyright (c) 2017 Sean Barrett
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+------------------------------------------------------------------------------
+ALTERNATIVE B - Public Domain (www.unlicense.org)
+This is free and unencumbered software released into the public domain.
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute this
+software, either in source code form or as a compiled binary, for any purpose,
+commercial or non-commercial, and by any means.
+In jurisdictions that recognize copyright laws, the author or authors of this
+software dedicate any and all copyright interest in the software to the public
+domain. We make this dedication for the benefit of the public at large and to
+the detriment of our heirs and successors. We intend this dedication to be an
+overt act of relinquishment in perpetuity of all present and future rights to
+this software under copyright law.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+oneTBB (UXL Foundation, formerly Intel)
+https://github.com/uxlfoundation/oneTBB
+Release linked: v2021.12.0 (source tarball SHA-256
+  c7bb7aa69c254d91b8f0041a71c5bcc3936acb64408a1719aec0b2b7639dd84f)
+
+Used in: cmake/external/fetch_content/tbb.cmake (shared library), src/wrapped_external/tbb_include.h
+         (CPU parallel loops).
+
+What is used: the unmodified tbb library (tbbmalloc disabled). Licensed under the Apache
+License, Version 2.0; Copyright (c) 2005-2024 Intel Corporation. The license text and
+third-party-programs.txt of the release must accompany any binary distribution.
+
+--------------------------------------------------------------------------------
+ONNX Runtime (Microsoft Corporation) and the Windows ML runtime with DirectML
+https://onnxruntime.ai, https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime,
+https://www.nuget.org/packages/Microsoft.Windows.AI.MachineLearning
+Release linked (cmake/external/fetch_content/onnxruntime.cmake; every package from NuGet's
+v3 flat container, api.nuget.org):
+macOS and Linux: the NuGet package Microsoft.ML.OnnxRuntime 1.28.0 (SHA-256
+  769d1d3ea8ab6cd69f737c9dd4d4462aa4ad0ccfa106eaf506efc40d7bead5db), runtimes osx-arm64 and
+  linux-x64, under the MIT License below.
+Windows: the NuGet package Microsoft.Windows.AI.MachineLearning 2.5.96 (SHA-256
+  35d6e84feb4142e8cecaf36704fa3ab0fc8251d892850fb80e8341f7d09653a3), which carries ONNX Runtime
+  1.28.3 (onnxruntime.dll) and DirectML 1.15.4 (DirectML.dll). Those two files are distributed as
+  "Distributable Code" under the Microsoft Software License Terms of that package. This
+  repository does not ship them: the build downloads the package. Whoever distributes binaries
+  built from it must follow those terms. Microsoft, Windows and DirectML are trademarks of the
+  Microsoft group of companies; their use here does not imply endorsement.
+
+Used in: src/wrapped_external/onnxruntime_include.h (single entry point),
+         src/infrastructure/onnx/ (in-process ONNX inference),
+         cmake/external/fetch_content/onnxruntime.cmake (pinned NuGet download).
+
+What is used: the unmodified shared libraries of the release, loaded by the libraries.
+ThirdPartyNotices.txt of the package lists the third-party components compiled into
+them and their licenses; it must accompany every binary distribution.
+
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+zlib (Jean-loup Gailly and Mark Adler)
+https://zlib.net
+Release: 1.3.1
+  Source archive (fetched at configure time, not vendored):
+  https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+  SHA-256 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+
+Used in: cmake/external/zlib.cmake (on every platform the unmodified sources are compiled
+         into a static library), src/wrapped_external/zlib_include.h
+
+zlib License
+
+  (C) 1995-2024 Jean-loup Gailly and Mark Adler
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+--------------------------------------------------------------------------------
+Vulkan-Headers (The Khronos Group Inc.)
+https://github.com/KhronosGroup/Vulkan-Headers
+Release: v1.4.363 (commit 6802bb4733b63ed5efd3adb308a6c885ef180ea1), cloned at configure time, not
+  vendored; in every build, whose renderer is Vulkan
+
+Used in: cmake/external/fetch_content/vulkan_headers.cmake (fetch), src/wrapped_external/vulkan_include.h (single
+         entry point), src/infrastructure/vulkan/, sfm/ and splat/ (compiled into the phase
+         libraries)
+
+What is used: the unmodified C API headers (vulkan/vulkan.h with vulkan/vk_platform.h,
+vulkan/vulkan_core.h and the vk_video/ headers it includes), with VK_NO_PROTOTYPES. Nothing links the Vulkan loader; the
+entry points are fetched at run time.
+
+The repository's files are licensed under Apache-2.0 or, where a file says
+"SPDX-License-Identifier: Apache-2.0 OR MIT", under either license (LICENSE.md, LICENSES/ of the
+release). The C headers used here carry "SPDX-License-Identifier: Apache-2.0".
+
+  Copyright 2015-2025 The Khronos Group Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License"); you may not use these files
+  except in compliance with the License. You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software distributed under the
+  License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either
+  express or implied. See the License for the specific language governing permissions and
+  limitations under the License.
+
+--------------------------------------------------------------------------------
+MoltenVK (The Brenwill Workshop Ltd.; Khronos Group)
+https://github.com/KhronosGroup/MoltenVK
+Release: v1.4.2, the prebuilt release archive (downloaded at configure time, not vendored; in the
+  macOS build, where it is the Vulkan implementation unless phase_apple_vulkan_driver=kosmickrisp):
+  https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+  SHA-256 f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+
+Used in: cmake/external/fetch_content/moltenvk.cmake (download; unmodified libMoltenVK.dylib,
+         copied beside the programs),
+         src/infrastructure/vulkan/loader/vulkan_library_accessor_macos_moltenvk.cc (opens it at
+         run time; phase_reconstruction does not link it)
+
+Licensed under the Apache License, Version 2.0 (the archive's LICENSE):
+
+  Copyright (c) 2015-2026 The Brenwill Workshop Ltd. (http://www.brenwill.com)
+
+  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+  except in compliance with the License. You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software distributed under the
+  License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either
+  express or implied. See the License for the specific language governing permissions and
+  limitations under the License.
+
+--------------------------------------------------------------------------------
+Vulkan-Loader (The Khronos Group Inc., LunarG, Inc. and Valve Corporation)
+https://github.com/KhronosGroup/Vulkan-Loader
+Release: v1.4.363 (commit 9e9518d2cf00054a220ae1a40f4406804b420ef5), cloned at configure time, not
+  vendored; only in a macOS build configured with phase_apple_vulkan_driver=kosmickrisp, in place of
+  MoltenVK
+
+Used in: cmake/external/fetch_content/vulkan_loader.cmake (fetch, unmodified shared library
+         libvulkan.1.dylib, bundled beside the programs),
+         src/infrastructure/vulkan/loader/vulkan_library_accessor_macos_kosmickrisp.cc (opens it
+         at run time; phase_reconstruction does not link it)
+
+Licensed under the Apache License, Version 2.0 (the repository's LICENSE.txt, bundled as
+licenses/vulkan_loader_LICENSE.txt; a few files carry more permissive licenses named in their
+headers):
+
+  Copyright (c) 2014-2026 The Khronos Group Inc., Valve Corporation, LunarG, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file
+  except in compliance with the License. You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software distributed under the
+  License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either
+  express or implied. See the License for the specific language governing permissions and
+  limitations under the License.
+
+--------------------------------------------------------------------------------
+KosmicKrisp, the Vulkan driver of Mesa for Apple Silicon (LunarG, Inc., Google LLC and the Mesa
+contributors)
+https://www.mesa3d.org/ , https://docs.mesa3d.org/drivers/kosmickrisp.html
+Release: Mesa 26.3.1, the release source tarball (downloaded at configure time, not vendored; only
+  in a macOS build configured with phase_apple_vulkan_driver=kosmickrisp, where it is the Vulkan
+  driver in place of MoltenVK):
+  https://archive.mesa3d.org/mesa-26.3.1.tar.xz
+  SHA-256 4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961
+
+Used in: cmake/external/fetch_content/kosmickrisp.cmake and kosmickrisp/ (fetch and Meson build
+         of this driver only, from the unmodified source; shared library
+         libvulkan_kosmickrisp.dylib, bundled beside the programs),
+         src/infrastructure/vulkan/loader/vulkan_library_accessor_macos_kosmickrisp.cc (opens it
+         at run time and hands it to the Vulkan loader; phase_reconstruction does not link it)
+
+The files compiled into the driver are licensed under the MIT License, a few under Apache-2.0 or the
+Boost Software License 1.0, as their SPDX identifiers state (Mesa's docs/license.rst and the license
+texts of licenses/, bundled as licenses/KosmicKrisp_license.rst, licenses/KosmicKrisp_MIT,
+licenses/KosmicKrisp_Apache-2.0 and licenses/KosmicKrisp_BSL-1.0). The MIT License:
+
+  Copyright (c) 2025-2026 LunarG, Inc.; Copyright (c) 2025-2026 Google LLC; and the copyright
+  holders named in the Mesa source files
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+  and associated documentation files (the "Software"), to deal in the Software without
+  restriction, including without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice (including the next paragraph) shall be
+  included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+  BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Linked statically into the driver: SPIRV-Tools (The Khronos Group Inc. and contributors),
+https://github.com/KhronosGroup/SPIRV-Tools, tag vulkan-sdk-1.4.363.0, built from the unmodified
+source with SPIRV-Headers (commit 5c6004e758e0c80185ef2cee93ae5c10fa342a5b) by kosmickrisp.cmake;
+Apache License, Version 2.0 (its LICENSE, bundled as licenses/SPIRV-Tools_LICENSE).
+
+Build tools of the driver, not distributed: the LLVM 21.1.8 release archive for macOS arm64
+(Apache-2.0 WITH LLVM-exception), SPIRV-LLVM-Translator v21.1.14 (Apache-2.0 WITH LLVM-exception)
+and zstd 1.5.7 (BSD-3-Clause), which compile the driver's OpenCL C kernels into its source.
+
+--------------------------------------------------------------------------------
+Vulkan Memory Allocator (Advanced Micro Devices, Inc.)
+https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+Release: v3.5.0 (commit 0f1a757da579831283413295cc7f3b47eb521c77), cloned at configure time,
+  not vendored; in every build (the Vulkan renderer)
+
+Used in: cmake/external/fetch_content/vma.cmake (fetch), src/wrapped_external/vma_include.h
+         (single entry point), src/infrastructure/vulkan/memory/vulkan_allocator.cc
+         (the one implementation translation unit, compiled into the phase libraries)
+
+What is used: the unmodified single header include/vk_mem_alloc.h, with
+VMA_STATIC_VULKAN_FUNCTIONS 0 and VMA_DYNAMIC_VULKAN_FUNCTIONS 1.
+
+  Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+VLFeat (Andrea Vedaldi, Brian Fulkerson and the VLFeat Team)
+https://www.vlfeat.org
+Release referenced: 0.9.20
+
+Used in: src/infrastructure/sfm/shaders/feature_extraction/,
+         src/infrastructure/sfm/vulkan/image_feature_extractor_with_vulkan.cc,
+         src/infrastructure/sfm/vulkan/scale_space_layout_calculator.cc
+
+What was derived: the steps and parameter choices of VLFeat's SIFT (vl/sift.c), written again as
+Vulkan compute shaders - the scale space levels and blur widths, the extremum refinement and its
+peak and edge tests, the orientation histogram and the 4x4x8 descriptor with its window, bin
+interpolation and normalisation. The SIFT method itself is D. Lowe's ("Distinctive Image
+Features from Scale-Invariant Keypoints", IJCV 2004).
+
+Copyright (C) 2007-11, Andrea Vedaldi and Brian Fulkerson
+Copyright (C) 2012-13, The VLFeat Team
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+nlohmann/json (Niels Lohmann)
+https://github.com/nlohmann/json
+Release: v3.12.0 (git tag, fetched at configure time, not vendored)
+
+Used in: cmake/external/fetch_content/json.cmake (header only), src/wrapped_external/json_include.h
+
+MIT License
+
+MIT License 
+
+Copyright (c) 2013-2025 Niels Lohmann
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+tinyply (Dimitri Diakopoulos)
+https://github.com/ddiakopoulos/tinyply
+Release: 2.3.4 (git tag, fetched at configure time, not vendored)
+
+Used in: cmake/external/fetch_content/tiny_ply.cmake (header only), src/wrapped_external/tinyply_include.h
+
+Public domain (Unlicense), or at your option the 2-clause BSD license
+
+This software is in the public domain. Where that dedication is not recognized, you are granted a
+perpetual, irrevocable license to copy, distribute, and modify this file as you see fit. If these
+terms are not suitable to your organization, you may choose to license it under the terms of the
+2-clause simplified BSD.
+
+--------------------------------------------------------------------------------
+nanoflann (Jose Luis Blanco-Claraco and contributors)
+https://github.com/jlblancoc/nanoflann
+Release: v1.7.1 (git tag, fetched at configure time, not vendored)
+
+Used in: cmake/external/fetch_content/nanoflann.cmake (header only), src/wrapped_external/nanoflann_include.h
+
+BSD 2-Clause License
+
+Software License Agreement (BSD License)
+
+Copyright 2008-2009  Marius Muja (mariusm@cs.ubc.ca). All rights reserved.
+Copyright 2008-2009  David G. Lowe (lowe@cs.ubc.ca). All rights reserved.
+Copyright 2011 Jose L. Blanco (joseluisblancoc@gmail.com). All rights reserved.
+
+THE BSD LICENSE
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+LZ4 library (Yann Collet)
+https://github.com/lz4/lz4
+Release: v1.10.0 (git tag, fetched at configure time, not vendored)
+
+Used in: cmake/external/fetch_content/lz4.cmake (lib/lz4.c compiled into the libraries)
+
+BSD 2-Clause License
+
+LZ4 Library
+Copyright (c) 2011-2020, Yann Collet
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+TinyEXIF (Seacave)
+https://github.com/cdcseacave/TinyEXIF
+Release: 1.0.3 (git tag, fetched at configure time, not vendored)
+
+Used in: cmake/external/fetch_content/tiny_exif.cmake (TinyEXIF.cpp compiled into the libraries, without XMP)
+
+BSD 2-Clause License
+
+Copyright (c) 2015-2017 Seacave
+  cdc.seacave@gmail.com
+  All rights reserved.
+
+  Based on the easyexif library (2013 version)
+    https://github.com/mayanklahiri/easyexif
+  of Mayank Lahiri (mlahiri@gmail.com).
+  
+  Redistribution and use in source and binary forms, with or without 
+  modification, are permitted provided that the following conditions are met:
+
+   - Redistributions of source code must retain the above copyright notice, 
+     this list of conditions and the following disclaimer.
+   - Redistributions in binary form must reproduce the above copyright notice, 
+     this list of conditions and the following disclaimer in the documentation 
+   and/or other materials provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY EXPRESS 
+  OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES 
+  OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN 
+  NO EVENT SHALL THE FREEBSD PROJECT OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, 
+  INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, 
+  BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, 
+  DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY 
+  OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING 
+  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, 
+  EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+BLAKE3 (Jack O'Connor, Samuel Neves and contributors)
+https://github.com/BLAKE3-team/BLAKE3
+Release: 1.8.2 (git tag, fetched at configure time, not vendored)
+
+Used in: cmake/external/fetch_content/blake3.cmake (the C implementation, built static)
+
+CC0 1.0 Universal (public domain dedication); also available under Apache-2.0
+
+phase_reconstruction uses BLAKE3 under CC0 1.0 Universal. To the extent possible under law, the authors
+have waived all copyright and related or neighboring rights to BLAKE3.
+https://creativecommons.org/publicdomain/zero/1.0/
+
+--------------------------------------------------------------------------------
+glog (Google Inc.)
+https://github.com/google/glog
+Release: v0.7.1 (git tag, fetched at configure time, not vendored)
+
+Used in: cmake/external/fetch_content/glog.cmake (static library; the argument checks of Spatial-Hash's headers)
+
+BSD-3-Clause
+
+Copyright (c) 2024, Google Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+    * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+Spatial-Hash (MIT-SPARK Lab, Massachusetts Institute of Technology)
+https://github.com/MIT-SPARK/Spatial-Hash
+Commit: 8045892f34978d78870d806a50f8e5aefdbe52fc (fetched at configure time, not vendored)
+
+Used in: cmake/external/fetch_content/spatial_hash.cmake (sources compiled into phase_third_party),
+         src/wrapped_external/spatial_hash_include.h (voxel index grid and hash containers)
+
+BSD-3-Clause
+
+BSD 3-Clause License
+
+Copyright (c) 2024, MIT-SPARK Lab, Massachusetts Institute of Technology.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--------------------------------------------------------------------------------
+FFmpeg (the FFmpeg developers)
+https://ffmpeg.org
+Release: 8.1.3, the release source https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz (SHA-256
+  7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3), downloaded at configure time
+  and built by cmake/external/fetch_content/ffmpeg.cmake; the source is not modified.
+
+Used in: src/wrapped_external/ffmpeg_include.h (single entry point), src/infrastructure/video/
+         (demuxing, decoding and pixel conversion of input videos).
+
+What is bundled: FFmpeg's shared libraries libavformat, libavcodec, libswscale and libavutil
+(avformat-*.dll, avcodec-*.dll, swscale-*.dll, avutil-*.dll on Windows), which the libraries
+links dynamically. They are built with only the parts phase_reconstruction uses (the MOV/MP4, Matroska/WebM,
+AVI and MPEG-TS demuxers; the H.264, HEVC, VP8, VP9, MPEG-4 Part 2, MPEG-2, Motion JPEG and ProRes
+decoders), no program, no external library and none of FFmpeg's GPL or version-3 options. FFmpeg is
+licensed under the GNU Lesser General Public License version 2.1 or later; the license text, the
+exact configure line is in cmake/external/fetch_content/ffmpeg/. Whoever distributes binaries
+built from this repository must offer the FFmpeg source and allow the libraries to be replaced.
+
+--------------------------------------------------------------------------------
+Eigen (Benoit Jacob, Gael Guennebaud and contributors)
+https://gitlab.com/libeigen/eigen
+Release: 3.4.0 (git tag, fetched at configure time, not vendored; cmake/external/fetch_content/eigen.cmake)
+
+Used in: src/wrapped_external/eigen_dense_include.h and the geometry code, and the
+compiled Spatial-Hash sources; header-only.
+
+What is used: the unmodified headers of the Core, Dense and Geometry modules. EIGEN_MPL2_ONLY is
+defined for every translation unit, so no LGPL-licensed part of Eigen is compiled in. Eigen is
+licensed under the Mozilla Public License 2.0; its source code is available at the URL and tag
+above, .
+
+--------------------------------------------------------------------------------
+Depth Anything 3 Small model weights (The Depth Anything 3 Team, ByteDance)
+https://github.com/ByteDance-Seed/Depth-Anything-3 (code at
+3d835ec1a5802d64a8b8b15f817a1ab54809bfe4),
+https://huggingface.co/depth-anything/DA3-SMALL (checkpoint model.safetensors at revision
+e08cab65ca0ec38e7826075418411ab90cab4da3, SHA-256
+364492e38a3a06d221ac75da7f6621ada3f2361cd24fde11ba79091e9f40efcf)
+
+What is used: the DA3-SMALL checkpoint exported by scripts/package_depth_model.py to ONNX with int8 weights
+(models/depth_anything/depth_anything_3_small.onnx; python/generators/depth_anything_generator.py)
+- used to estimate a depth map per input photo. The export reads the model code of the repository
+above at build time; no source file of it is compiled into or distributed with this repository. The
+exported model, a modified form of the checkpoint (converted to ONNX, float16 graph, int8 weights),
+is distributed with its license text in the release models-depth-anything-3-small-v1 of
+https://github.com/chanchoen/phase_reconstruction (cmake/external/depth_model.json). Code and
+checkpoint are licensed under the Apache License, Version 2.0; the license text is in
+licenses/models/depth-anything-3_LICENSE-2.0.txt. Only DA3-SMALL is used; the larger
+checkpoints of the same project carry other terms and are not used.

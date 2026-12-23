@@ -1,0 +1,215 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
+
+#include "feature_matching/descriptor_match_layout.glsl"
+
+layout(local_size_x = PHASE_SFM_MATCH_QUERY_TILE_SIZE, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = PHASE_SFM_DESCRIPTOR_BINDING) readonly buffer DescriptorBuffer {
+  uint descriptors[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_QUERY_TILE_BINDING) readonly buffer QueryTileBuffer {
+  GpuQueryTile query_tiles[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_MATCH_BINDING) writeonly buffer MatchBuffer {
+  uint matches[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_TARGET_PARTIAL_BINDING) writeonly buffer
+    TargetPartialBuffer {
+  GpuTargetPartial target_partials[];
+};
+
+const uint kDescriptorWordCount = PHASE_SFM_DESCRIPTOR_WORD_COUNT;
+const uvec4 kCodeShifts = uvec4(0u, 8u, 16u, 24u);
+const uint kCodeMask = 0xffu;
+
+const uint kQueryTileSize = PHASE_SFM_MATCH_QUERY_TILE_SIZE;
+const uint kTargetTileSize = 32u;
+const uint kDimensionTileSize = 16u;
+const uint kWordsPerDimensionTile = kDimensionTileSize / 4u;
+const uint kDimensionTileCount = kDescriptorWordCount / kWordsPerDimensionTile;
+const uint kQueriesPerThread = 8u;
+const uint kTargetsPerThread = 4u;
+const uint kTargetThreadCount = kTargetTileSize / kTargetsPerThread;
+const uint kQueryThreadCount = kQueryTileSize / kQueriesPerThread;
+const uint kQueryWordCount = kQueryTileSize * kWordsPerDimensionTile;
+const uint kTargetWordCount = kTargetTileSize * kWordsPerDimensionTile;
+const uint kInvocationCount = gl_WorkGroupSize.x;
+const uint kQueryCodeVectorCount = kQueryTileSize / 4u;
+const uint kReducedEntryCount = kDimensionTileSize * kQueryCodeVectorCount;
+const uint kQueriesPerReduction = kReducedEntryCount / kTargetThreadCount;
+
+shared vec4 query_codes[kDimensionTileSize][kQueryCodeVectorCount];
+shared vec4 target_codes[kDimensionTileSize][kTargetTileSize / 4u];
+
+vec4 UnpackCodes(uint word) {
+  return vec4((uvec4(word) >> kCodeShifts) & kCodeMask);
+}
+
+void StoreReduced(uint entry, vec4 value) {
+  query_codes[entry / kQueryCodeVectorCount][entry % kQueryCodeVectorCount] = value;
+}
+
+vec4 LoadReduced(uint entry) {
+  return query_codes[entry / kQueryCodeVectorCount][entry % kQueryCodeVectorCount];
+}
+
+void LoadQueryCodes(GpuQueryTile tile, uint word_tile, uint invocation) {
+  [[unroll]] for (uint load = 0u; load < kQueryWordCount / kInvocationCount; ++load) {
+    const uint index = invocation + load * kInvocationCount;
+    const uint query = index / kWordsPerDimensionTile;
+    const uint word = index % kWordsPerDimensionTile;
+    const vec4 codes =
+        query < tile.query_count
+            ? UnpackCodes(descriptors[(tile.query_feature + query) * kDescriptorWordCount +
+                                      word_tile * kWordsPerDimensionTile + word])
+            : vec4(0.0);
+    [[unroll]] for (uint code = 0u; code < 4u; ++code) {
+      query_codes[word * 4u + code][query / 4u][query % 4u] = codes[code];
+    }
+  }
+}
+
+void LoadTargetCodes(GpuQueryTile tile, uint first_target, uint word_tile, uint invocation) {
+  [[unroll]] for (uint load = 0u; load < kTargetWordCount / kInvocationCount; ++load) {
+    const uint index = invocation + load * kInvocationCount;
+    const uint target = index / kWordsPerDimensionTile;
+    const uint word = index % kWordsPerDimensionTile;
+    const vec4 codes =
+        first_target + target < tile.target_count
+            ? UnpackCodes(descriptors[(tile.target_feature + first_target + target) *
+                                          kDescriptorWordCount +
+                                      word_tile * kWordsPerDimensionTile + word])
+            : vec4(0.0);
+    [[unroll]] for (uint code = 0u; code < 4u; ++code) {
+      target_codes[word * 4u + code][target / 4u][target % 4u] = codes[code];
+    }
+  }
+}
+
+void WriteTargetPartials(GpuQueryTile tile, uint first_target, uint invocation,
+                         uint query_thread, uint target_thread, vec4 code_sums[kQueriesPerThread]) {
+  barrier();
+  [[unroll]] for (uint column = 0u; column < kTargetsPerThread; ++column) {
+    DescriptorCandidates candidates = NoDescriptorCandidates();
+    [[unroll]] for (uint query = 0u; query < kQueriesPerThread; ++query) {
+      const float code_sum = code_sums[query][column];
+      if (code_sum > candidates.best) {
+        candidates.second = candidates.best;
+        candidates.best = code_sum;
+        candidates.best_index = tile.first_query + query_thread * kQueriesPerThread + query;
+      } else if (code_sum > candidates.second) {
+        candidates.second = code_sum;
+      }
+    }
+    const uint target = target_thread * kTargetsPerThread + column;
+    StoreReduced(target * kQueryThreadCount + query_thread,
+                 vec4(candidates.best, candidates.second, uintBitsToFloat(candidates.best_index), 0.0));
+  }
+  barrier();
+  const uint target = invocation;
+  if (target < kTargetTileSize && first_target + target < tile.target_count) {
+    DescriptorCandidates merged = NoDescriptorCandidates();
+    for (uint thread = 0u; thread < kQueryThreadCount; ++thread) {
+      const vec4 reduced = LoadReduced(target * kQueryThreadCount + thread);
+      merged = MergeDescriptorCandidates(merged, reduced.x, reduced.y, floatBitsToUint(reduced.z));
+    }
+    target_partials[tile.partial_offset + first_target + target] =
+        GpuTargetPartial(merged.best, merged.second, merged.best_index);
+  }
+}
+
+void AccumulateCodeSums(GpuQueryTile tile, uint first_target, uint invocation, uint query_thread,
+                        uint target_thread, out vec4 code_sums[kQueriesPerThread]) {
+  [[unroll]] for (uint query = 0u; query < kQueriesPerThread; ++query) {
+    code_sums[query] = vec4(0.0);
+  }
+  for (uint word_tile = 0u; word_tile < kDimensionTileCount; ++word_tile) {
+    barrier();
+    LoadQueryCodes(tile, word_tile, invocation);
+    LoadTargetCodes(tile, first_target, word_tile, invocation);
+    barrier();
+    [[unroll]] for (uint dimension = 0u; dimension < kDimensionTileSize; ++dimension) {
+      const vec4 targets = target_codes[dimension][target_thread];
+      const vec4 first_queries = query_codes[dimension][2u * query_thread];
+      const vec4 second_queries = query_codes[dimension][2u * query_thread + 1u];
+      [[unroll]] for (uint query = 0u; query < 4u; ++query) {
+        code_sums[query] = fma(vec4(first_queries[query]), targets, code_sums[query]);
+        code_sums[query + 4u] = fma(vec4(second_queries[query]), targets, code_sums[query + 4u]);
+      }
+    }
+  }
+}
+
+void KeepQueryCandidates(GpuQueryTile tile, uint first_target, uint target_thread,
+                         vec4 code_sums[kQueriesPerThread],
+                         inout DescriptorCandidates candidates[kQueriesPerThread]) {
+  [[unroll]] for (uint query = 0u; query < kQueriesPerThread; ++query) {
+    [[unroll]] for (uint column = 0u; column < kTargetsPerThread; ++column) {
+      const uint target = first_target + target_thread * kTargetsPerThread + column;
+      const float code_sum = code_sums[query][column];
+      if (target < tile.target_count) {
+        if (code_sum > candidates[query].best) {
+          candidates[query].second = candidates[query].best;
+          candidates[query].best = code_sum;
+          candidates[query].best_index = target;
+        } else if (code_sum > candidates[query].second) {
+          candidates[query].second = code_sum;
+        }
+      }
+    }
+  }
+}
+
+DescriptorCandidates MergeQueryCandidates(uint invocation, uint query_thread, uint target_thread,
+                                          DescriptorCandidates candidates[kQueriesPerThread]) {
+  const uint query = invocation;
+  DescriptorCandidates merged = NoDescriptorCandidates();
+  for (uint first_query = 0u; first_query < kQueryTileSize; first_query += kQueriesPerReduction) {
+    barrier();
+    [[unroll]] for (uint thread_query = 0u; thread_query < kQueriesPerThread; ++thread_query) {
+      const uint reduced_query = query_thread * kQueriesPerThread + thread_query - first_query;
+      if (reduced_query < kQueriesPerReduction) {
+        StoreReduced(reduced_query * kTargetThreadCount + target_thread,
+                     vec4(candidates[thread_query].best, candidates[thread_query].second,
+                          uintBitsToFloat(candidates[thread_query].best_index), 0.0));
+      }
+    }
+    barrier();
+    if (query - first_query < kQueriesPerReduction) {
+      for (uint thread = 0u; thread < kTargetThreadCount; ++thread) {
+        const vec4 reduced = LoadReduced((query - first_query) * kTargetThreadCount + thread);
+        merged = MergeDescriptorCandidates(merged, reduced.x, reduced.y, floatBitsToUint(reduced.z));
+      }
+    }
+  }
+  return merged;
+}
+
+void main() {
+  const uint tile_index = gl_WorkGroupID.x;
+  if (tile_index >= constants.item_count) {
+    return;
+  }
+  const GpuQueryTile tile = query_tiles[tile_index];
+  const uint invocation = gl_LocalInvocationIndex;
+  const uint target_thread = invocation % kTargetThreadCount;
+  const uint query_thread = invocation / kTargetThreadCount;
+  DescriptorCandidates candidates[kQueriesPerThread];
+  [[unroll]] for (uint query = 0u; query < kQueriesPerThread; ++query) {
+    candidates[query] = NoDescriptorCandidates();
+  }
+  for (uint first_target = 0u; first_target < tile.target_count; first_target += kTargetTileSize) {
+    vec4 code_sums[kQueriesPerThread];
+    AccumulateCodeSums(tile, first_target, invocation, query_thread, target_thread, code_sums);
+    KeepQueryCandidates(tile, first_target, target_thread, code_sums, candidates);
+    WriteTargetPartials(tile, first_target, invocation, query_thread, target_thread, code_sums);
+  }
+  const DescriptorCandidates merged =
+      MergeQueryCandidates(invocation, query_thread, target_thread, candidates);
+  const uint query = invocation;
+  if (query < tile.query_count && tile.first_row + query < constants.row_count) {
+    matches[tile.first_row + query] = AcceptedMatch(merged);
+  }
+}

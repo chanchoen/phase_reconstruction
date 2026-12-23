@@ -1,0 +1,69 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/densify/densify_common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+const uint kCameraFloats = 18u;
+
+layout(std430, set = 0, binding = 0) readonly buffer ParameterBuffer {
+  float parameters[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer CameraBuffer {
+  float cameras[];
+};
+layout(std430, set = 0, binding = 2) buffer DensifyBuffer {
+  float densify[];
+};
+
+layout(push_constant, std430) uniform SmoothingConstants {
+  uint count;
+  uint camera_count;
+  float variance_scale;
+  float screen_margin;
+  float near_depth;
+}
+constants;
+
+float SamplingInterval(uint camera, vec3 mean) {
+  const uint base = camera * kCameraFloats;
+  vec3 point;
+  for (uint row = 0u; row < 3u; ++row) {
+    point[row] = cameras[base + row * 3u] * mean.x + cameras[base + row * 3u + 1u] * mean.y +
+                 cameras[base + row * 3u + 2u] * mean.z + cameras[base + 9u + row];
+  }
+  if (!(point.z > constants.near_depth)) {
+    return -1.0;
+  }
+  const float fx = cameras[base + 12u];
+  const float fy = cameras[base + 13u];
+  const float width = cameras[base + 16u];
+  const float height = cameras[base + 17u];
+  const float x = fx * point.x / point.z + cameras[base + 14u];
+  const float y = fy * point.y / point.z + cameras[base + 15u];
+  const float margin = constants.screen_margin;
+  const bool is_inside = x >= -margin * width && x <= (1.0 + margin) * width &&
+                         y >= -margin * height && y <= (1.0 + margin) * height;
+  return is_inside ? point.z / max(fx, fy) : -1.0;
+}
+
+void main() {
+  const uint index = gl_GlobalInvocationID.x;
+  const uint n = constants.count;
+  if (index >= n) {
+    return;
+  }
+  const vec3 mean = vec3(parameters[kParameterPositionColumn * n + index],
+                         parameters[(kParameterPositionColumn + 1u) * n + index],
+                         parameters[(kParameterPositionColumn + 2u) * n + index]);
+  float finest = -1.0;
+  for (uint camera = 0u; camera < constants.camera_count; ++camera) {
+    const float interval = SamplingInterval(camera, mean);
+    if (interval > 0.0 && (finest < 0.0 || interval < finest)) {
+      finest = interval;
+    }
+  }
+  densify[kSmoothingVariance * n + index] =
+      finest > 0.0 ? constants.variance_scale * finest * finest : 0.0;
+}

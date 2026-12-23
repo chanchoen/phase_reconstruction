@@ -1,0 +1,120 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+#include "preparation/cooperative_tiles.glsl"
+
+#define DEVICE_COUNT_BINDING 6
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SortedSplatBuffer {
+  GpuSplat sorted_splats[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer EntryOffsetBuffer {
+  uint entry_offsets[];
+};
+layout(std430, set = 0, binding = 3) writeonly buffer EntryKeyBuffer {
+  uint entry_keys[];
+};
+layout(std430, set = 0, binding = 4) writeonly buffer EntryValueBuffer {
+  uint entry_values[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer EntrySlotBuffer {
+  uint entry_slots[];
+};
+
+layout(push_constant, std430) uniform TileConstants {
+  GpuTileParameters parameters;
+}
+constants;
+
+void WriteEntry(uint entry, int tile_x, int tile_y, uint slot, GpuTileParameters parameters) {
+  if (entry >= parameters.entry_count) {
+    return;
+  }
+  entry_keys[entry] = uint(tile_y * parameters.tile_count_x + tile_x);
+  entry_values[entry] = entry;
+  entry_slots[entry] = slot;
+}
+
+void WriteEntriesInSubgroup(GpuSplat splat, uint first_entry, uint slot,
+                            GpuTileParameters parameters) {
+  uint entry = first_entry;
+  const int row_begin = max(splat.tile_min_y, parameters.band_row_begin);
+  const uint width = uint(splat.tile_max_x - splat.tile_min_x);
+  const uint area = TileRectangleArea(splat, parameters.band_row_begin, parameters.band_row_end);
+  const TileCullingReciprocals reciprocals = TileCullingReciprocalsOf(splat);
+  for (uint round_start = 0u; round_start < area; round_start += gl_SubgroupSize) {
+    const uint tile = round_start + gl_SubgroupInvocationID;
+    const int tile_x = splat.tile_min_x + int(tile % width);
+    const int tile_y = row_begin + int(tile / width);
+    const bool is_kept =
+        tile < area &&
+        (parameters.cull_tiles == 0 ||
+         IsTileContributing(splat, reciprocals, tile_x, tile_y, parameters.tile_size,
+                            parameters.min_alpha));
+    const uvec4 kept = subgroupBallot(is_kept);
+    if (is_kept) {
+      WriteEntry(entry + subgroupBallotExclusiveBitCount(kept), tile_x, tile_y, slot, parameters);
+    }
+    entry += subgroupBallotBitCount(kept);
+  }
+}
+
+void WriteEntriesCooperatively(GpuSplat splat, bool is_cooperative, uint first_entry, uint slot,
+                               GpuTileParameters parameters) {
+  uvec4 pending = subgroupBallot(is_cooperative);
+  while (any(notEqual(pending, uvec4(0u)))) {
+    const uint owner = subgroupBallotFindLSB(pending);
+    WriteEntriesInSubgroup(ShuffleSplat(splat, owner), subgroupShuffle(first_entry, owner),
+                           subgroupShuffle(slot, owner), parameters);
+    ClearLane(pending, owner);
+  }
+}
+
+void main() {
+  GpuTileParameters parameters = constants.parameters;
+  parameters.splat_count = ResolveCount(parameters.splat_count, kVisibleCountSlot);
+  if (parameters.subgroup_per_splat != 0) {
+    const uint subgroup_count = gl_NumWorkGroups.x * gl_NumSubgroups;
+    for (uint slot = gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID;
+         slot < parameters.splat_count; slot += subgroup_count) {
+      WriteEntriesInSubgroup(sorted_splats[slot], entry_offsets[slot], slot, parameters);
+    }
+    return;
+  }
+  const uint slot = gl_GlobalInvocationID.x;
+  GpuSplat splat = GpuSplat(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0);
+  uint entry = 0u;
+  bool is_cooperative = false;
+  if (slot < parameters.splat_count) {
+    splat = sorted_splats[slot];
+    entry = entry_offsets[slot];
+    is_cooperative =
+        TileRectangleArea(splat, parameters.band_row_begin, parameters.band_row_end) >=
+        kCooperativeTileMinimum;
+    if (!is_cooperative) {
+      const int row_begin = max(splat.tile_min_y, parameters.band_row_begin);
+      const int row_end = min(splat.tile_max_y, parameters.band_row_end);
+      const TileCullingReciprocals reciprocals = TileCullingReciprocalsOf(splat);
+      for (int tile_y = row_begin; tile_y < row_end; ++tile_y) {
+        for (int tile_x = splat.tile_min_x; tile_x < splat.tile_max_x; ++tile_x) {
+          if (parameters.cull_tiles != 0 &&
+              !IsTileContributing(splat, reciprocals, tile_x, tile_y, parameters.tile_size,
+                                  parameters.min_alpha)) {
+            continue;
+          }
+          WriteEntry(entry, tile_x, tile_y, slot, parameters);
+          ++entry;
+        }
+      }
+    }
+  }
+  WriteEntriesCooperatively(splat, is_cooperative, entry, slot, parameters);
+}

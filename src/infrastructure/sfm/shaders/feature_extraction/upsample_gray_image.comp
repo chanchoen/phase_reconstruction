@@ -1,0 +1,33 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "feature_extraction/scale_space_layout.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = PHASE_SFM_GRAY_IMAGE_BINDING) readonly buffer GrayImageBuffer {
+  float gray_image[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_DESTINATION_LEVEL_BINDING) writeonly buffer
+    DestinationLevelBuffer {
+  float destination_levels[];
+};
+
+float ReadGray(uvec2 pixel) {
+  return gray_image[pixel.y * constants.source_width + pixel.x];
+}
+
+void main() {
+  const uvec2 pixel = gl_GlobalInvocationID.xy;
+  if (pixel.x >= constants.width || pixel.y >= constants.height) {
+    return;
+  }
+  const uvec2 last = uvec2(constants.source_width - 1u, constants.source_height - 1u);
+  const uvec2 low = min(pixel >> 1u, last);
+  const uvec2 high = min(low + (pixel & 1u), last);
+  const float value = 0.25 * (ReadGray(low) + ReadGray(uvec2(high.x, low.y)) +
+                              ReadGray(uvec2(low.x, high.y)) + ReadGray(high));
+  const uint level_size = constants.width * constants.height;
+  destination_levels[constants.destination_level * level_size + pixel.y * constants.width +
+                     pixel.x] = value;
+}

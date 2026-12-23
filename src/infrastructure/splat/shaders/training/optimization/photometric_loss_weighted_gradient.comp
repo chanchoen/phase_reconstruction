@@ -1,0 +1,35 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer WeightBuffer {
+  float weights[];
+};
+layout(std430, set = 0, binding = 1) buffer GradientBuffer {
+  float gradient[];
+};
+
+layout(push_constant, std430) uniform WeightConstants {
+  int source_width;
+  int source_height;
+  int rows;
+  int cols;
+}
+constants;
+
+const uint kColorPlanes = 3u;
+
+void main() {
+  const int row = int(gl_GlobalInvocationID.x);
+  const int col = int(gl_GlobalInvocationID.y);
+  if (row >= constants.rows || col >= constants.cols) {
+    return;
+  }
+  const uint plane = uint(constants.rows) * uint(constants.cols);
+  const uint pixel = uint(col) * uint(constants.rows) + uint(row);
+  const float weight = weights[pixel];
+  for (uint color_plane = 0u; color_plane < kColorPlanes; ++color_plane) {
+    gradient[color_plane * plane + pixel] *= weight;
+  }
+}

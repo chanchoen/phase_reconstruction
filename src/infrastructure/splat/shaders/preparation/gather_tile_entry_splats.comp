@@ -1,0 +1,31 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define DEVICE_COUNT_BINDING 3
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer TilePositionBuffer {
+  uint tile_positions[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer EntrySlotBuffer {
+  uint entry_slots[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer TileSplatBuffer {
+  int tile_splats[];
+};
+
+layout(push_constant, std430) uniform GatherConstants {
+  uint count;
+}
+constants;
+
+void main() {
+  const uint entry = gl_GlobalInvocationID.x;
+  if (entry >= ResolveCount(constants.count, kEntryCountSlot)) {
+    return;
+  }
+  tile_splats[entry] = int(entry_slots[tile_positions[entry]]);
+}

@@ -1,0 +1,185 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "common/splat_contract.glsl"
+#include "common/splat_contribution_layout.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SplatBuffer {
+  GpuSplat splats[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer SplatDepthBuffer {
+  float splat_depths[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer TileOffsetBuffer {
+  int tile_offsets[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer TileSplatBuffer {
+  int tile_splats[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer LabelSlotBuffer {
+  int label_slots[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer DepthBuffer {
+  float depth_values[];
+};
+layout(std430, set = 0, binding = 6) buffer WeightBuffer {
+  uint weights[];
+};
+layout(std430, set = 0, binding = 7) readonly buffer SortedIndexBuffer {
+  int sorted_indices[];
+};
+layout(std430, set = 0, binding = 8) readonly buffer RayFrameBuffer {
+  float ray_frames[];
+};
+layout(std430, set = 0, binding = 9) readonly buffer RowLabelBuffer {
+  int row_labels[];
+};
+
+layout(push_constant, std430) uniform ContributionConstants {
+  layout(offset = 0) GpuCompositingParameters parameters;
+  layout(offset = 44) int tile_row_begin;
+  layout(offset = 48) int tile_row_end;
+  layout(offset = 52) int label_slot_begin;
+  layout(offset = 56) int label_slot_end;
+  layout(offset = 60) int has_ray_frames;
+  layout(offset = 64) float ray_fx;
+  layout(offset = 68) float ray_fy;
+  layout(offset = 72) float ray_cx;
+  layout(offset = 76) float ray_cy;
+  layout(offset = 80) int has_row_labels;
+}
+constants;
+
+const float kWeightScale = 16777216.0;
+
+void AddWeight(int sorted_slot, int label_slot, float weight) {
+  const uint amount = uint(weight * kWeightScale + 0.5);
+  if (amount == 0u) {
+    return;
+  }
+  const int chunk = constants.label_slot_end - constants.label_slot_begin;
+  const int counter = 2 * (sorted_slot * chunk + label_slot - constants.label_slot_begin);
+  const uint before = atomicAdd(weights[counter], amount);
+  if (before + amount < before) {
+    atomicAdd(weights[counter + 1], 1u);
+  }
+}
+
+const int kRayFrameSize = PHASE_SPLAT_RAY_FRAME_SIZE;
+const int kPixelLabelSlots = 8;
+const float kMinDepthShare = 0.5;
+const float kMaxDepthShare = 2.0;
+
+float RayDepth(int sorted_slot, float ray_x, float ray_y) {
+  const int base = kRayFrameSize * sorted_indices[sorted_slot];
+  const float center_depth = ray_frames[base + 2];
+  const float offset_x = ray_frames[base] - center_depth * ray_x;
+  const float offset_y = ray_frames[base + 1] - center_depth * ray_y;
+  const float a_xx = ray_frames[base + 3];
+  const float a_xy = ray_frames[base + 4];
+  const float a_xz = ray_frames[base + 5];
+  const float a_yy = ray_frames[base + 6];
+  const float a_yz = ray_frames[base + 7];
+  const float a_zz = ray_frames[base + 8];
+  const float numerator = ray_x * (a_xx * offset_x + a_xy * offset_y) +
+                          ray_y * (a_xy * offset_x + a_yy * offset_y) +
+                          (a_xz * offset_x + a_yz * offset_y);
+  const float denominator = a_xx * ray_x * ray_x + 2.0 * a_xy * ray_x * ray_y + 2.0 * a_xz * ray_x +
+                            a_yy * ray_y * ray_y + 2.0 * a_yz * ray_y + a_zz;
+  if (!(denominator > 0.0) || isnan(numerator) || isinf(numerator)) {
+    return center_depth;
+  }
+  return clamp(center_depth + numerator / denominator, kMinDepthShare * center_depth,
+               kMaxDepthShare * center_depth);
+}
+
+void AddSlotWeight(int row_label, float weight, inout int slot_labels[kPixelLabelSlots],
+                   inout float slot_weights[kPixelLabelSlots], inout int slot_count) {
+  int slot = 0;
+  while (slot < slot_count && slot_labels[slot] != row_label) {
+    ++slot;
+  }
+  if (slot < slot_count) {
+    slot_weights[slot] += weight;
+  } else if (slot_count < kPixelLabelSlots) {
+    slot_labels[slot_count] = row_label;
+    slot_weights[slot_count] = weight;
+    ++slot_count;
+  }
+}
+
+void main() {
+  const GpuCompositingParameters parameters = constants.parameters;
+  const int x = int(gl_GlobalInvocationID.x);
+  const int y = constants.tile_row_begin * parameters.tile_size + int(gl_GlobalInvocationID.y);
+  if (x >= parameters.image_width || y >= parameters.image_height ||
+      y >= constants.tile_row_end * parameters.tile_size) {
+    return;
+  }
+  const int pixel = x * parameters.image_height + y;
+  const bool has_labels = constants.label_slot_end > constants.label_slot_begin;
+  const int label_slot = has_labels ? label_slots[pixel] : -1;
+  const bool is_counting =
+      has_labels && label_slot >= constants.label_slot_begin && label_slot < constants.label_slot_end;
+  precise float center_x = float(x) + 0.5;
+  precise float center_y = float(y) + 0.5;
+  float transmittance = 1.0;
+  float depth_sum = 0.0;
+  float ray_median_depth = 0.0;
+  const bool has_row_labels = constants.has_row_labels != 0;
+  int slot_labels[kPixelLabelSlots];
+  float slot_weights[kPixelLabelSlots];
+  int slot_count = 0;
+  const bool has_ray_frames = constants.has_ray_frames != 0;
+  const float ray_x = (center_x - constants.ray_cx) / constants.ray_fx;
+  const float ray_y = (center_y - constants.ray_cy) / constants.ray_fy;
+  const int tile = (y / parameters.tile_size) * parameters.tile_count_x + x / parameters.tile_size;
+  for (int entry = tile_offsets[tile]; entry < tile_offsets[tile + 1]; ++entry) {
+    const int sorted_slot = tile_splats[entry];
+    const SplatPixelAlpha pixel_alpha =
+        EvaluateSplatPixelAlpha(splats[sorted_slot], x, y, center_x, center_y, parameters);
+    if (!pixel_alpha.is_contributing) {
+      continue;
+    }
+    precise float weight = transmittance * pixel_alpha.alpha;
+    if (is_counting) {
+      AddWeight(sorted_slot, label_slot, weight);
+    }
+    precise float next_depth_sum = depth_sum + weight * splat_depths[sorted_slot];
+    precise float next_transmittance = transmittance * (1.0 - pixel_alpha.alpha);
+    if (has_row_labels) {
+      AddSlotWeight(row_labels[sorted_indices[sorted_slot]], weight, slot_labels, slot_weights,
+                    slot_count);
+    }
+    if (has_ray_frames) {
+      if (IsMedianCrossing(transmittance, next_transmittance)) {
+        ray_median_depth = RayDepth(sorted_slot, ray_x, ray_y);
+      }
+    }
+    depth_sum = next_depth_sum;
+    transmittance = next_transmittance;
+    if (transmittance < parameters.transmittance_epsilon) {
+      break;
+    }
+  }
+  precise float alpha = 1.0 - transmittance;
+  const int plane = parameters.image_width * parameters.image_height;
+  depth_values[PHASE_SPLAT_CONTRIBUTION_ALPHA_PLANE * plane + pixel] = alpha;
+  depth_values[PHASE_SPLAT_CONTRIBUTION_EXPECTED_DEPTH_PLANE * plane + pixel] =
+      alpha > 0.0 ? depth_sum / alpha : 0.0;
+  depth_values[PHASE_SPLAT_CONTRIBUTION_RAY_MEDIAN_DEPTH_PLANE * plane + pixel] = ray_median_depth;
+  int dominant_label = 0;
+  float dominant_weight = 0.0;
+  for (int slot = 0; slot < slot_count; ++slot) {
+    if (slot_weights[slot] > dominant_weight) {
+      dominant_weight = slot_weights[slot];
+      dominant_label = slot_labels[slot];
+    }
+  }
+  depth_values[PHASE_SPLAT_CONTRIBUTION_DOMINANT_LABEL_PLANE * plane + pixel] =
+      float(dominant_label);
+  depth_values[PHASE_SPLAT_CONTRIBUTION_DOMINANT_WEIGHT_PLANE * plane + pixel] = dominant_weight;
+}

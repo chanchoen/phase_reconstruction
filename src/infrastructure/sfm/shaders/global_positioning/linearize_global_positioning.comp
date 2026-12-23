@@ -1,0 +1,58 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "global_positioning/global_positioning_layout.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = PHASE_SFM_LINEARIZATION_BINDING) writeonly buffer
+    LinearizationBuffer {
+  GpuGlobalPositioningObservation linearization[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_FIRST_STATE_BINDING + PHASE_SFM_CAMERA_STATE_SLOT)
+    readonly buffer CenterStateBuffer {
+  float center_states[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_FIRST_STATE_BINDING + PHASE_SFM_POINT_STATE_SLOT)
+    readonly buffer PointStateBuffer {
+  float point_states[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_FIRST_STATE_BINDING + PHASE_SFM_SHARED_STATE_SLOT)
+    readonly buffer ScaleStateBuffer {
+  float scale_states[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_FIRST_STATE_BINDING + PHASE_SFM_ERROR_STATE_SLOT)
+    readonly buffer ErrorBuffer {
+  float errors[];
+};
+
+vec3 LoadCenter(uint camera) {
+  const uint base = camera * CAMERA_SIZE;
+  return vec3(center_states[base], center_states[base + 1u], center_states[base + 2u]);
+}
+
+vec3 LoadPoint(uint point) {
+  const uint base = point * 3u;
+  return vec3(point_states[base], point_states[base + 1u], point_states[base + 2u]);
+}
+
+vec3 LoadError(uint observation) {
+  const uint base = observation * RESIDUAL_SIZE;
+  return vec3(errors[base], errors[base + 1u], errors[base + 2u]);
+}
+
+void main() {
+  const uint observation = gl_GlobalInvocationID.x;
+  if (observation >= constants.item_count) {
+    return;
+  }
+  const vec3 offset =
+      LoadPoint(observation_points[observation]) - LoadCenter(observation_cameras[observation]);
+  const vec3 error = LoadError(observation);
+  for (uint axis = 0u; axis < 3u; ++axis) {
+    linearization[observation].offset[axis] = offset[axis];
+    linearization[observation].error[axis] = error[axis];
+  }
+  linearization[observation].scale = scale_states[observation];
+  linearization[observation].weight = CalculateHuberWeight(length(error));
+}

@@ -1,0 +1,88 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/optimization/photometric_loss.glsl"
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ImageBuffer {
+  float images[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer TermBuffer {
+  float terms[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer GradientBuffer {
+  float gradient[];
+};
+
+shared float tile_terms[3][kHaloCols][kTileRows];
+
+void StoreVerticalTerms(int channel, int local_row, int halo_col, int rows, int cols,
+                        int row_origin, int col_origin, uint plane) {
+  const int row = row_origin + local_row;
+  const int col = col_origin + halo_col - kWindowRadius;
+  if (row >= rows || col < 0 || col >= cols) {
+    return;
+  }
+  const uint column = uint(col) * uint(rows);
+  const int offset_begin = max(-kWindowRadius, -row);
+  const int offset_end = min(kWindowRadius, rows - 1 - row);
+  for (int term = 0; term < 3; ++term) {
+    const uint source = uint(channel * 3 + term) * plane + column;
+    precise float sum = 0.0;
+    for (int offset = offset_begin; offset <= offset_end; ++offset) {
+      const float weight = constants.parameters.window[offset + kWindowRadius];
+      sum += weight * terms[source + uint(row + offset)];
+    }
+    tile_terms[term][halo_col][local_row] = sum;
+  }
+}
+
+void main() {
+  const int rows = constants.parameters.rows;
+  const int cols = constants.parameters.cols;
+  const int local_row = int(gl_LocalInvocationID.x);
+  const int thread_col = int(gl_LocalInvocationID.y);
+  const int local_index = thread_col * kTileRows + local_row;
+  const int row_origin = int(gl_WorkGroupID.x) * kTileRows;
+  const int col_origin = int(gl_WorkGroupID.y) * kTileCols;
+  const int row = row_origin + local_row;
+  const uint plane = uint(rows) * uint(cols);
+  for (int channel = 0; channel < 3; ++channel) {
+    for (int entry = local_index; entry < kHaloCols * kTileRows; entry += kTileThreads) {
+      StoreVerticalTerms(channel, entry % kTileRows, entry / kTileRows, rows, cols, row_origin,
+                         col_origin, plane);
+    }
+    barrier();
+    for (int part = 0; part < kColsPerThread; ++part) {
+      const int local_col = thread_col + part * kThreadCols;
+      const int col = col_origin + local_col;
+      if (row >= rows || col >= cols) {
+        continue;
+      }
+      const uint pixel = uint(col) * uint(rows) + uint(row);
+      const int offset_begin = max(-kWindowRadius, -col);
+      const int offset_end = min(kWindowRadius, cols - 1 - col);
+      precise float sums[3] = float[3](0.0, 0.0, 0.0);
+      for (int offset = offset_begin; offset <= offset_end; ++offset) {
+        const float weight = constants.parameters.window[offset + kWindowRadius];
+        const int halo_col = local_col + kWindowRadius + offset;
+        for (int term = 0; term < 3; ++term) {
+          sums[term] += weight * tile_terms[term][halo_col][local_row];
+        }
+      }
+      const float x = images[uint(channel) * plane + pixel];
+      const float y = images[uint(3 + channel) * plane + pixel];
+      precise float dssim_gradient = sums[0] + 2.0 * x * sums[1] + y * sums[2];
+      const float sign_value = x > y ? 1.0 : (x < y ? -1.0 : 0.0);
+      precise float l1_gradient = sign_value * constants.parameters.l1_gradient_scale;
+      precise float l2_gradient = 2.0 * (x - y) * constants.parameters.l1_gradient_scale;
+      precise float combined = constants.parameters.l1_weight * l1_gradient +
+                               constants.parameters.dssim_weight * dssim_gradient +
+                               constants.parameters.l2_weight * l2_gradient;
+      gradient[uint(channel) * plane + pixel] = combined;
+    }
+    barrier();
+  }
+}

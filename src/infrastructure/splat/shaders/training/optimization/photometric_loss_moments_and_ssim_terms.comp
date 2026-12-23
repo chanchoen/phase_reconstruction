@@ -1,0 +1,182 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "common/correctly_rounded.glsl"
+#include "training/optimization/photometric_loss.glsl"
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ImageBuffer {
+  float images[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer WindowMassBuffer {
+  float window_mass[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer TermBuffer {
+  float terms[];
+};
+layout(std430, set = 0, binding = 3) writeonly buffer GroupSumBuffer {
+  float group_sums[];
+};
+
+shared float tile_moments[5][kHaloCols][kTileRows];
+shared vec3 thread_sums[kTileThreads];
+
+void StoreVerticalMoments(int channel, int local_row, int halo_col, int rows, int cols,
+                          int row_origin, int col_origin, uint plane) {
+  const int row = row_origin + local_row;
+  const int col = col_origin + halo_col - kWindowRadius;
+  if (row >= rows || col < 0 || col >= cols) {
+    return;
+  }
+  const uint column = uint(col) * uint(rows);
+  const int offset_begin = max(-kWindowRadius, -row);
+  const int offset_end = min(kWindowRadius, rows - 1 - row);
+  const uint x = uint(channel) * plane + column;
+  const uint y = uint(3 + channel) * plane + column;
+  precise float mean_x = 0.0;
+  precise float mean_y = 0.0;
+  precise float square_x = 0.0;
+  precise float square_y = 0.0;
+  precise float product = 0.0;
+  for (int offset = offset_begin; offset <= offset_end; ++offset) {
+    const float weight = constants.parameters.window[offset + kWindowRadius];
+    const float value_x = images[x + uint(row + offset)];
+    const float value_y = images[y + uint(row + offset)];
+    mean_x += weight * value_x;
+    mean_y += weight * value_y;
+    square_x += weight * (value_x * value_x);
+    square_y += weight * (value_y * value_y);
+    product += weight * (value_x * value_y);
+  }
+  tile_moments[0][halo_col][local_row] = mean_x;
+  tile_moments[1][halo_col][local_row] = mean_y;
+  tile_moments[2][halo_col][local_row] = square_x;
+  tile_moments[3][halo_col][local_row] = square_y;
+  tile_moments[4][halo_col][local_row] = product;
+}
+
+struct SsimTerms {
+  float ssim;
+  float first_order;
+  float variance;
+  float covariance;
+};
+
+void SumWindowMoments(int local_row, int local_col, int col, int cols, out float sums[5]) {
+  const int offset_begin = max(-kWindowRadius, -col);
+  const int offset_end = min(kWindowRadius, cols - 1 - col);
+  precise float moment_sums[5] = float[5](0.0, 0.0, 0.0, 0.0, 0.0);
+  for (int offset = offset_begin; offset <= offset_end; ++offset) {
+    const float weight = constants.parameters.window[offset + kWindowRadius];
+    const int halo_col = local_col + kWindowRadius + offset;
+    for (int moment = 0; moment < 5; ++moment) {
+      moment_sums[moment] += weight * tile_moments[moment][halo_col][local_row];
+    }
+  }
+  sums = moment_sums;
+}
+
+SsimTerms CalculateSsimTerms(float sums[5], float mass, float c1, float c2) {
+  precise float mean_x = DivideRn(sums[0], mass);
+  precise float mean_y = DivideRn(sums[1], mass);
+  precise float variance_x = DivideRn(sums[2], mass) - mean_x * mean_x;
+  precise float variance_y = DivideRn(sums[3], mass) - mean_y * mean_y;
+  precise float covariance = DivideRn(sums[4], mass) - mean_x * mean_y;
+  precise float luminance_numerator = 2.0 * mean_x * mean_y + c1;
+  precise float structure_numerator = 2.0 * covariance + c2;
+  precise float luminance_denominator = mean_x * mean_x + mean_y * mean_y + c1;
+  precise float structure_denominator = variance_x + variance_y + c2;
+  precise float ssim = DivideRn(luminance_numerator * structure_numerator,
+                                luminance_denominator * structure_denominator);
+  precise float scaled_ssim = constants.parameters.ssim_gradient_scale * ssim;
+  precise float mean_gradient = scaled_ssim * (DivideRn(2.0 * mean_y, luminance_numerator) -
+                                               DivideRn(2.0 * mean_x, luminance_denominator));
+  precise float variance_gradient = DivideRn(-scaled_ssim, structure_denominator);
+  precise float covariance_gradient = DivideRn(2.0 * scaled_ssim, structure_numerator);
+  precise float first_order =
+      mean_gradient - 2.0 * mean_x * variance_gradient - mean_y * covariance_gradient;
+  precise float first_order_term = DivideRn(first_order, mass);
+  precise float variance_term = DivideRn(variance_gradient, mass);
+  precise float covariance_term = DivideRn(covariance_gradient, mass);
+  return SsimTerms(ssim, first_order_term, variance_term, covariance_term);
+}
+
+void WriteSsimTerms(int channel, uint plane, uint pixel, SsimTerms ssim_terms) {
+  const uint term = uint(channel * 3) * plane + pixel;
+  terms[term] = ssim_terms.first_order;
+  terms[term + plane] = ssim_terms.variance;
+  terms[term + 2u * plane] = ssim_terms.covariance;
+}
+
+float CalculateImageDifference(int channel, uint plane, uint pixel) {
+  precise float difference =
+      images[uint(channel) * plane + pixel] - images[uint(3 + channel) * plane + pixel];
+  return difference;
+}
+
+void ReduceThreadSums(int local_index) {
+  for (int stride = kTileThreads / 2; stride > 0; stride /= 2) {
+    if (local_index < stride) {
+      thread_sums[local_index] += thread_sums[local_index + stride];
+    }
+    barrier();
+  }
+}
+
+void WriteGroupSums() {
+  const uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+  group_sums[3u * group] = thread_sums[0].x;
+  group_sums[3u * group + 1u] = thread_sums[0].y;
+  group_sums[3u * group + 2u] = thread_sums[0].z;
+}
+
+void main() {
+  const int rows = constants.parameters.rows;
+  const int cols = constants.parameters.cols;
+  const int local_row = int(gl_LocalInvocationID.x);
+  const int thread_col = int(gl_LocalInvocationID.y);
+  const int local_index = thread_col * kTileRows + local_row;
+  const int row_origin = int(gl_WorkGroupID.x) * kTileRows;
+  const int col_origin = int(gl_WorkGroupID.y) * kTileCols;
+  const int row = row_origin + local_row;
+  const uint plane = uint(rows) * uint(cols);
+  const float c1 = constants.parameters.c1;
+  const float c2 = constants.parameters.c2;
+  precise float ssim_sum = 0.0;
+  precise float absolute_sum = 0.0;
+  precise float squared_sum = 0.0;
+  for (int channel = 0; channel < 3; ++channel) {
+    for (int entry = local_index; entry < kHaloCols * kTileRows; entry += kTileThreads) {
+      StoreVerticalMoments(channel, entry % kTileRows, entry / kTileRows, rows, cols, row_origin,
+                           col_origin, plane);
+    }
+    barrier();
+    for (int part = 0; part < kColsPerThread; ++part) {
+      const int local_col = thread_col + part * kThreadCols;
+      const int col = col_origin + local_col;
+      if (row >= rows || col >= cols) {
+        continue;
+      }
+      const uint pixel = uint(col) * uint(rows) + uint(row);
+      const float mass = window_mass[pixel];
+      float sums[5];
+      SumWindowMoments(local_row, local_col, col, cols, sums);
+      const SsimTerms ssim_terms = CalculateSsimTerms(sums, mass, c1, c2);
+      WriteSsimTerms(channel, plane, pixel, ssim_terms);
+      ssim_sum += ssim_terms.ssim;
+      precise float difference = CalculateImageDifference(channel, plane, pixel);
+      absolute_sum += abs(difference);
+      precise float squared = difference * difference;
+      squared_sum += squared;
+    }
+    barrier();
+  }
+  thread_sums[local_index] = vec3(ssim_sum, absolute_sum, squared_sum);
+  barrier();
+  ReduceThreadSums(local_index);
+  if (local_index == 0) {
+    WriteGroupSums();
+  }
+}

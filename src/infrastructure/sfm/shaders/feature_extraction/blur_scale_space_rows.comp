@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define BLUR_STEP ivec2(1, 0)
+
+#include "feature_extraction/blur_scale_space_level.glsl"

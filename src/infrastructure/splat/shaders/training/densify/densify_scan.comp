@@ -1,0 +1,94 @@
+#version 460
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ValueBuffer {
+  uint values[];
+};
+layout(std430, set = 0, binding = 1) buffer OffsetBuffer {
+  uint offsets[];
+};
+layout(std430, set = 0, binding = 2) buffer BlockBuffer {
+  uint blocks[];
+};
+
+layout(push_constant, std430) uniform ScanConstants {
+  uint mode;
+  uint count;
+  uint block_count;
+}
+constants;
+
+const uint kThreads = 256u;
+const uint kPerThread = 4u;
+const uint kBlockSize = kThreads * kPerThread;
+
+shared uint partial[kThreads];
+
+uint ScanShared(uint local, uint value) {
+  partial[local] = value;
+  barrier();
+  for (uint stride = 1u; stride < kThreads; stride <<= 1u) {
+    const uint other = local >= stride ? partial[local - stride] : 0u;
+    barrier();
+    partial[local] += other;
+    barrier();
+  }
+  const uint total = partial[kThreads - 1u];
+  const uint exclusive = partial[local] - value;
+  barrier();
+  partial[local] = exclusive;
+  barrier();
+  return total;
+}
+
+void main() {
+  const uint local = gl_LocalInvocationID.x;
+  const uint group = gl_WorkGroupID.x;
+  if (constants.mode == 0u) {
+    const uint first = group * kBlockSize + local * kPerThread;
+    uint items[kPerThread];
+    uint sum = 0u;
+    for (uint item = 0u; item < kPerThread; ++item) {
+      const uint index = first + item;
+      items[item] = index < constants.count ? values[index] : 0u;
+      sum += items[item];
+    }
+    const uint total = ScanShared(local, sum);
+    uint running = partial[local];
+    for (uint item = 0u; item < kPerThread; ++item) {
+      const uint index = first + item;
+      if (index < constants.count) {
+        offsets[index] = running;
+      }
+      running += items[item];
+    }
+    if (local == 0u) {
+      blocks[group] = total;
+    }
+  } else if (constants.mode == 1u) {
+    uint carry = 0u;
+    for (uint start = 0u; start < constants.block_count; start += kThreads) {
+      const uint index = start + local;
+      const uint value = index < constants.block_count ? blocks[index] : 0u;
+      const uint total = ScanShared(local, value);
+      if (index < constants.block_count) {
+        blocks[index] = carry + partial[local];
+      }
+      carry += total;
+      barrier();
+    }
+    if (local == 0u) {
+      blocks[constants.block_count] = carry;
+    }
+  } else {
+    const uint first = group * kBlockSize + local * kPerThread;
+    const uint add = blocks[group];
+    for (uint item = 0u; item < kPerThread; ++item) {
+      const uint index = first + item;
+      if (index < constants.count) {
+        offsets[index] += add;
+      }
+    }
+  }
+}

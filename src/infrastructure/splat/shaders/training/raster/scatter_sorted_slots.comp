@@ -1,0 +1,27 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define DEVICE_COUNT_BINDING 3
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer GaussianIndexBuffer {
+  int gaussian_indices[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer SortedSlotBuffer {
+  int sorted_slots[];
+};
+
+layout(push_constant, std430) uniform ScatterConstants {
+  layout(offset = 0) int splat_count;
+}
+constants;
+
+void main() {
+  const int slot = int(gl_GlobalInvocationID.x);
+  if (slot < int(ResolveCount(uint(constants.splat_count), kVisibleCountSlot))) {
+    sorted_slots[gaussian_indices[slot]] = slot;
+  }
+}

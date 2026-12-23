@@ -1,0 +1,37 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+#include "preparation/workgroup_exclusive_sum.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ValueBuffer {
+  uint values[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer BlockSumBuffer {
+  uint block_sums[];
+};
+
+layout(push_constant, std430) uniform ScanConstants {
+  GpuScanParameters parameters;
+}
+constants;
+
+void main() {
+  bool is_subgroup_major = false;
+  const uint position = WorkgroupScanPosition(is_subgroup_major);
+  const uint group = gl_WorkGroupID.x;
+  const uint first = group * kBlockSize + position * kItemsPerThread;
+  uint sum = 0u;
+  for (uint item = 0u; item < kItemsPerThread; ++item) {
+    const uint element = first + item;
+    sum += element < constants.parameters.count ? values[element] : 0u;
+  }
+  uint total = 0u;
+  WorkgroupExclusiveSum(sum, position, is_subgroup_major, total);
+  if (position == 0u) {
+    block_sums[group] = total;
+  }
+}

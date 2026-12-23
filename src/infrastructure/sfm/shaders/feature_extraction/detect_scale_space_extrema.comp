@@ -1,0 +1,176 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "feature_extraction/scale_space_layout.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = PHASE_SFM_SOURCE_LEVEL_BINDING) readonly buffer
+    SourceLevelBuffer {
+  float source_levels[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_CANDIDATE_COUNT_BINDING) buffer CandidateCountBuffer {
+  uint candidate_count;
+};
+layout(std430, set = 0, binding = PHASE_SFM_CANDIDATE_BINDING) writeonly buffer CandidateBuffer {
+  GpuScaleSpaceCandidate candidates[];
+};
+
+const float kDetectionPeakFraction = 0.8;
+const int kRefinementIterationCount = 5;
+const float kMoveOffset = 0.6;
+const float kMaxOffset = 1.5;
+const float kMinDeterminant = 1e-24;
+
+struct Refinement {
+  int x;
+  int y;
+  vec3 offset;
+  vec3 gradient;
+  mat3 hessian;
+};
+
+float CalculateDifference(int level, int x, int y) {
+  const uint level_size = constants.width * constants.height;
+  const uint pixel = uint(y) * constants.width + uint(x);
+  return source_levels[uint(level + 1) * level_size + pixel] -
+         source_levels[uint(level) * level_size + pixel];
+}
+
+bool IsExtremum(int level, int x, int y, float value) {
+  for (int level_step = -1; level_step <= 1; ++level_step) {
+    for (int row_step = -1; row_step <= 1; ++row_step) {
+      for (int column_step = -1; column_step <= 1; ++column_step) {
+        if (level_step == 0 && row_step == 0 && column_step == 0) {
+          continue;
+        }
+        const float neighbour =
+            CalculateDifference(level + level_step, x + column_step, y + row_step);
+        if (value > 0.0 ? neighbour >= value : neighbour <= value) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+vec3 CalculateDifferenceGradient(int level, int x, int y) {
+  return 0.5 * vec3(CalculateDifference(level, x + 1, y) - CalculateDifference(level, x - 1, y),
+                    CalculateDifference(level, x, y + 1) - CalculateDifference(level, x, y - 1),
+                    CalculateDifference(level + 1, x, y) - CalculateDifference(level - 1, x, y));
+}
+
+mat3 CalculateDifferenceHessian(int level, int x, int y) {
+  const float center = CalculateDifference(level, x, y);
+  const float second_x =
+      CalculateDifference(level, x + 1, y) + CalculateDifference(level, x - 1, y) - 2.0 * center;
+  const float second_y =
+      CalculateDifference(level, x, y + 1) + CalculateDifference(level, x, y - 1) - 2.0 * center;
+  const float second_scale =
+      CalculateDifference(level + 1, x, y) + CalculateDifference(level - 1, x, y) - 2.0 * center;
+  const float mixed_xy =
+      0.25 * (CalculateDifference(level, x + 1, y + 1) + CalculateDifference(level, x - 1, y - 1) -
+              CalculateDifference(level, x - 1, y + 1) - CalculateDifference(level, x + 1, y - 1));
+  const float mixed_x_scale =
+      0.25 * (CalculateDifference(level + 1, x + 1, y) + CalculateDifference(level - 1, x - 1, y) -
+              CalculateDifference(level + 1, x - 1, y) - CalculateDifference(level - 1, x + 1, y));
+  const float mixed_y_scale =
+      0.25 * (CalculateDifference(level + 1, x, y + 1) + CalculateDifference(level - 1, x, y - 1) -
+              CalculateDifference(level + 1, x, y - 1) - CalculateDifference(level - 1, x, y + 1));
+  return mat3(second_x, mixed_xy, mixed_x_scale, mixed_xy, second_y, mixed_y_scale,
+              mixed_x_scale, mixed_y_scale, second_scale);
+}
+
+vec3 SolveOffset(mat3 hessian, vec3 gradient) {
+  if (abs(determinant(hessian)) < kMinDeterminant) {
+    return vec3(0.0);
+  }
+  return -(inverse(hessian) * gradient);
+}
+
+Refinement RefineExtremum(int level, int x, int y) {
+  const int width = int(constants.width);
+  const int height = int(constants.height);
+  Refinement refinement;
+  refinement.x = x;
+  refinement.y = y;
+  refinement.offset = vec3(0.0);
+  refinement.gradient = vec3(0.0);
+  refinement.hessian = mat3(0.0);
+  for (int iteration = 0; iteration < kRefinementIterationCount; ++iteration) {
+    refinement.gradient = CalculateDifferenceGradient(level, refinement.x, refinement.y);
+    refinement.hessian = CalculateDifferenceHessian(level, refinement.x, refinement.y);
+    refinement.offset = SolveOffset(refinement.hessian, refinement.gradient);
+    const int column_step =
+        (refinement.offset.x > kMoveOffset && refinement.x < width - 2 ? 1 : 0) +
+        (refinement.offset.x < -kMoveOffset && refinement.x > 1 ? -1 : 0);
+    const int row_step = (refinement.offset.y > kMoveOffset && refinement.y < height - 2 ? 1 : 0) +
+                         (refinement.offset.y < -kMoveOffset && refinement.y > 1 ? -1 : 0);
+    if (column_step == 0 && row_step == 0) {
+      break;
+    }
+    refinement.x += column_step;
+    refinement.y += row_step;
+  }
+  return refinement;
+}
+
+bool IsStableExtremum(Refinement refinement, float response, vec3 refined) {
+  const int width = int(constants.width);
+  const int height = int(constants.height);
+  const mat3 hessian = refinement.hessian;
+  const float trace = hessian[0][0] + hessian[1][1];
+  const float edge_determinant = hessian[0][0] * hessian[1][1] - hessian[0][1] * hessian[0][1];
+  const float edge_limit =
+      (constants.edge_threshold + 1.0) * (constants.edge_threshold + 1.0) /
+      constants.edge_threshold;
+  return abs(response) > constants.peak_threshold && edge_determinant > 0.0 &&
+         trace * trace < edge_limit * edge_determinant &&
+         all(lessThan(abs(refinement.offset), vec3(kMaxOffset))) && refined.x >= 0.0 &&
+         refined.x <= float(width - 1) && refined.y >= 0.0 && refined.y <= float(height - 1) &&
+         refined.z >= float(kFirstScale) && refined.z <= float(kLastScale);
+}
+
+void WriteCandidate(int level, Refinement refinement, vec3 refined, float response) {
+  const uint slot = atomicAdd(candidate_count, 1u);
+  if (slot >= constants.item_count) {
+    return;
+  }
+  GpuScaleSpaceCandidate candidate;
+  candidate.octave = float(constants.octave);
+  candidate.scale = float(level + kFirstScale);
+  candidate.column = float(refinement.x);
+  candidate.row = float(refinement.y);
+  candidate.x = refined.x;
+  candidate.y = refined.y;
+  candidate.refined_scale = refined.z;
+  candidate.response = abs(response);
+  candidates[slot] = candidate;
+}
+
+void main() {
+  const int width = int(constants.width);
+  const int height = int(constants.height);
+  const int x = int(gl_GlobalInvocationID.x);
+  const int y = int(gl_GlobalInvocationID.y);
+  const int level = int(gl_GlobalInvocationID.z) + 1;
+  if (x < 1 || y < 1 || x >= width - 1 || y >= height - 1) {
+    return;
+  }
+  const float start_value = CalculateDifference(level, x, y);
+  if (abs(start_value) < kDetectionPeakFraction * constants.peak_threshold ||
+      !IsExtremum(level, x, y, start_value)) {
+    return;
+  }
+  const Refinement refinement = RefineExtremum(level, x, y);
+  const float response = CalculateDifference(level, refinement.x, refinement.y) +
+                         0.5 * dot(refinement.gradient, refinement.offset);
+  const vec3 refined =
+      vec3(float(refinement.x), float(refinement.y), float(level + kFirstScale)) +
+      refinement.offset;
+  if (!IsStableExtremum(refinement, response, refined)) {
+    return;
+  }
+  WriteCandidate(level, refinement, refined, response);
+}

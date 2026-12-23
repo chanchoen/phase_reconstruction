@@ -1,0 +1,8 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define TANGENTIAL_DISTORTION
+
+#include "bundle_adjustment/bundle_adjustment_observation.glsl"
+
+#include "common/calculate_camera_blocks.glsl"

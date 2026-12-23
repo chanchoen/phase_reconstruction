@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "preparation/preparation_types.glsl"
+
+#define DEVICE_COUNT_BINDING 3
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SortedKeyBuffer {
+  uint sorted_keys[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer TileOffsetBuffer {
+  int tile_offsets[];
+};
+
+layout(push_constant, std430) uniform TileConstants {
+  GpuTileParameters parameters;
+}
+constants;
+
+void main() {
+  const uint tile = gl_GlobalInvocationID.x;
+  if (tile > constants.parameters.tile_count) {
+    return;
+  }
+  uint low = 0u;
+  uint high = ResolveCount(constants.parameters.entry_count, kEntryCountSlot);
+  while (low < high) {
+    const uint middle = low + (high - low) / 2u;
+    if (sorted_keys[middle] < tile) {
+      low = middle + 1u;
+    } else {
+      high = middle;
+    }
+  }
+  tile_offsets[tile] = int(low);
+}

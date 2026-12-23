@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "global_positioning/global_positioning_products.glsl"
+
+#include "common/back_substitute_points.glsl"

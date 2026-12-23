@@ -1,0 +1,733 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+#include "common/correctly_rounded.glsl"
+#include "training/densify/densify_columns.glsl"
+#include "preparation/cooperative_tiles.glsl"
+
+struct GpuPreprocessingParameters {
+  int gaussian_count;
+  int sh_degree;
+  int sh_column_count;
+  int image_width;
+  int image_height;
+  int tile_size;
+  int tile_count_x;
+  int tile_count_y;
+  int has_smoothing;
+  float fx;
+  float fy;
+  float cx;
+  float cy;
+  float rotation[9];
+  float translation[3];
+  float camera_center[3];
+  float near_depth;
+  float frustum_margin;
+  float dilation;
+  int cull_tiles;
+  float min_alpha;
+  int subgroup_per_gaussian;
+  int projected_count;
+  int page_capacity;
+  int entity_count;
+  int row_entity_count;
+};
+
+struct GpuSplatEntity {
+  float turn_w;
+  float turn_x;
+  float turn_y;
+  float turn_z;
+  float shift_x;
+  float shift_y;
+  float shift_z;
+  uint flags;
+};
+
+const uint kEntityHidden = 1u;
+const uint kEntityMoved = 2u;
+const uint kEntityOpacityShift = 8u;
+const uint kEntityOpacityMask = 255u;
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer GaussianBuffer {
+  float gaussians[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer ParameterBuffer {
+  GpuPreprocessingParameters p;
+};
+layout(std430, set = 0, binding = 2) writeonly buffer ProjectedBuffer {
+  GpuSplat projected[];
+};
+layout(std430, set = 0, binding = 3) writeonly buffer DepthBuffer {
+  float depths[];
+};
+layout(std430, set = 0, binding = 4) writeonly buffer CompensationBuffer {
+  float compensations[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer TileCountBuffer {
+  uint tile_counts[];
+};
+layout(std430, set = 0, binding = 6) writeonly buffer BlockSumBuffer {
+  uint block_sums[];
+};
+layout(std430, set = 0, binding = 7) writeonly buffer VisibleFlagBuffer {
+  uint visible_flags[];
+};
+layout(std430, set = 0, binding = 8) readonly buffer DrawnPageBuffer {
+  uint drawn_pages[];
+};
+layout(std430, set = 0, binding = 9) readonly buffer RowEntityBuffer {
+  uint row_entities[];
+};
+layout(std430, set = 0, binding = 10) readonly buffer EntityBuffer {
+  GpuSplatEntity entities[];
+};
+layout(std430, set = 0, binding = 11) readonly buffer DrawnPageFadeBuffer {
+  float drawn_page_fades[];
+};
+layout(std430, set = 0, binding = 12) readonly buffer SmoothingBuffer {
+  float smoothing[];
+};
+
+shared uint visible_partials[kThreadgroupSize];
+shared uint entry_partials[kThreadgroupSize];
+
+struct GaussianRecord {
+  float mean_x;
+  float mean_y;
+  float mean_z;
+  float log_scale_x;
+  float log_scale_y;
+  float log_scale_z;
+  float qw;
+  float qx;
+  float qy;
+  float qz;
+  float logit_opacity;
+};
+
+struct ScreenEllipse {
+  float mean_x;
+  float mean_y;
+  float variance_x;
+  float variance_y;
+  float conic_a;
+  float conic_b;
+  float conic_c;
+  float radius;
+  float compensation;
+};
+
+struct PixelRectangle {
+  int min_x;
+  int min_y;
+  int max_x;
+  int max_y;
+};
+
+GaussianRecord ReadGaussian(uint index) {
+  const uint n = uint(p.gaussian_count);
+  return GaussianRecord(gaussians[index], gaussians[n + index], gaussians[2u * n + index],
+                        gaussians[3u * n + index], gaussians[4u * n + index],
+                        gaussians[5u * n + index], gaussians[6u * n + index],
+                        gaussians[7u * n + index], gaussians[8u * n + index],
+                        gaussians[9u * n + index], gaussians[10u * n + index]);
+}
+
+bool IsFiniteGaussian(GaussianRecord gaussian) {
+  return IsFinite(gaussian.mean_x) && IsFinite(gaussian.mean_y) && IsFinite(gaussian.mean_z) &&
+         IsFinite(gaussian.log_scale_x) && IsFinite(gaussian.log_scale_y) &&
+         IsFinite(gaussian.log_scale_z) && IsFinite(gaussian.qw) && IsFinite(gaussian.qx) &&
+         IsFinite(gaussian.qy) && IsFinite(gaussian.qz) && IsFinite(gaussian.logit_opacity);
+}
+
+uint RowOf(uint index) {
+  if (p.page_capacity <= 0) {
+    return index;
+  }
+  const uint capacity = uint(p.page_capacity);
+  return drawn_pages[index / capacity] * capacity + index % capacity;
+}
+
+GpuSplatEntity StillEntity() {
+  return GpuSplatEntity(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0u);
+}
+
+float OpacityScaleOf(GpuSplatEntity entity) {
+  const uint level = (entity.flags >> kEntityOpacityShift) & kEntityOpacityMask;
+  return level == 0u ? 1.0 : float(level) / float(kEntityOpacityMask);
+}
+
+GpuSplatEntity EntityOf(uint row) {
+  GpuSplatEntity entity = StillEntity();
+  if (row < uint(p.row_entity_count)) {
+    const uint id = row_entities[row];
+    if (id < uint(p.entity_count)) {
+      entity = entities[id];
+    }
+  }
+  return entity;
+}
+
+GaussianRecord MoveGaussian(GaussianRecord gaussian, GpuSplatEntity entity) {
+  const vec3 axis = vec3(entity.turn_x, entity.turn_y, entity.turn_z);
+  const vec3 mean = vec3(gaussian.mean_x, gaussian.mean_y, gaussian.mean_z);
+  const vec3 twice = 2.0 * cross(axis, mean);
+  const vec3 moved = mean + entity.turn_w * twice + cross(axis, twice) +
+                     vec3(entity.shift_x, entity.shift_y, entity.shift_z);
+  const vec3 own = vec3(gaussian.qx, gaussian.qy, gaussian.qz);
+  const float turned_w = entity.turn_w * gaussian.qw - dot(axis, own);
+  const vec3 turned = entity.turn_w * own + gaussian.qw * axis + cross(axis, own);
+  GaussianRecord result = gaussian;
+  result.mean_x = moved.x;
+  result.mean_y = moved.y;
+  result.mean_z = moved.z;
+  result.qw = turned_w;
+  result.qx = turned.x;
+  result.qy = turned.y;
+  result.qz = turned.z;
+  return result;
+}
+
+bool ReadPlacedGaussian(uint row, out GaussianRecord gaussian, out GpuSplatEntity entity) {
+  gaussian = ReadGaussian(row);
+  entity = StillEntity();
+  if (p.entity_count <= 0) {
+    return true;
+  }
+  entity = EntityOf(row);
+  if ((entity.flags & kEntityHidden) != 0u) {
+    return false;
+  }
+  if ((entity.flags & kEntityMoved) != 0u) {
+    gaussian = MoveGaussian(gaussian, entity);
+  }
+  return true;
+}
+
+void CalculateRotation(GaussianRecord gaussian, out float rotation[9]) {
+  const float qw = gaussian.qw;
+  const float qx = gaussian.qx;
+  const float qy = gaussian.qy;
+  const float qz = gaussian.qz;
+  precise float r[9] = float[9](1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+  precise float squared_norm = qw * qw + qx * qx + qy * qy + qz * qz;
+  if (squared_norm > 1e-20 && IsFinite(squared_norm)) {
+    precise float norm = SqrtRn(squared_norm);
+    precise float w = DivideRn(qw, norm);
+    precise float x = DivideRn(qx, norm);
+    precise float y = DivideRn(qy, norm);
+    precise float z = DivideRn(qz, norm);
+    r[0] = 1.0 - 2.0 * (y * y + z * z);
+    r[1] = 2.0 * (x * y - w * z);
+    r[2] = 2.0 * (x * z + w * y);
+    r[3] = 2.0 * (x * y + w * z);
+    r[4] = 1.0 - 2.0 * (x * x + z * z);
+    r[5] = 2.0 * (y * z - w * x);
+    r[6] = 2.0 * (x * z - w * y);
+    r[7] = 2.0 * (y * z + w * x);
+    r[8] = 1.0 - 2.0 * (x * x + y * y);
+  }
+  rotation = r;
+}
+
+void CalculateWorldCovariance(GaussianRecord gaussian, float smoothing_variance,
+                              out float covariance[9], out float smoothing_compensation) {
+  float r[9];
+  CalculateRotation(gaussian, r);
+  precise float scale[3] =
+      float[3](exp(gaussian.log_scale_x), exp(gaussian.log_scale_y), exp(gaussian.log_scale_z));
+  precise float compensation = 1.0;
+  if (smoothing_variance > 0.0) {
+    for (int axis = 0; axis < 3; ++axis) {
+      precise float filtered = SqrtRn(scale[axis] * scale[axis] + smoothing_variance);
+      compensation *= DivideRn(scale[axis], filtered);
+      scale[axis] = filtered;
+    }
+  }
+  smoothing_compensation = compensation;
+  precise float rs[9];
+  for (int row = 0; row < 3; ++row) {
+    for (int column = 0; column < 3; ++column) {
+      rs[row * 3 + column] = r[row * 3 + column] * scale[column];
+    }
+  }
+  precise float covariance_raw[9];
+  for (int row = 0; row < 3; ++row) {
+    for (int column = 0; column < 3; ++column) {
+      covariance_raw[row * 3 + column] = rs[row * 3] * rs[column * 3] +
+                                         rs[row * 3 + 1] * rs[column * 3 + 1] +
+                                         rs[row * 3 + 2] * rs[column * 3 + 2];
+    }
+  }
+  precise float symmetric[9];
+  for (int row = 0; row < 3; ++row) {
+    for (int column = 0; column < 3; ++column) {
+      symmetric[row * 3 + column] =
+          0.5 * (covariance_raw[row * 3 + column] + covariance_raw[column * 3 + row]);
+    }
+  }
+  covariance = symmetric;
+}
+
+void TransformToCamera(GaussianRecord gaussian, out float point_camera[3]) {
+  const float mean_x = gaussian.mean_x;
+  const float mean_y = gaussian.mean_y;
+  const float mean_z = gaussian.mean_z;
+  precise float point[3];
+  for (int row = 0; row < 2; ++row) {
+    point[row] = fma(p.rotation[row * 3 + 2], mean_z,
+                     fma(p.rotation[row * 3 + 1], mean_y, p.rotation[row * 3] * mean_x)) +
+                 p.translation[row];
+  }
+  point[2] = (p.rotation[6] * mean_x + (p.rotation[7] * mean_y + p.rotation[8] * mean_z)) +
+             p.translation[2];
+  point_camera = point;
+}
+
+float ClampRaySlope(float slope, float principal_point, float focal_length, int image_extent,
+                    float frustum_margin) {
+  const float extent = float(image_extent);
+  precise float tan_half_fov = DivideRn(0.5 * extent, focal_length);
+  precise float slack = (frustum_margin - 1.0) * tan_half_fov;
+  precise float limit_negative = -(DivideRn(principal_point, focal_length) + slack);
+  precise float limit_positive = DivideRn(extent - principal_point, focal_length) + slack;
+  const float lower_clamped = slope < limit_negative ? limit_negative : slope;
+  return limit_positive < lower_clamped ? limit_positive : lower_clamped;
+}
+
+void CalculateWorldJacobian(float point_camera[3], out float jacobian_world[6]) {
+  const float camera_z = point_camera[2];
+  precise float ray_slope_x = DivideRn(point_camera[0], camera_z);
+  precise float ray_slope_y = DivideRn(point_camera[1], camera_z);
+  const float slope_x = ClampRaySlope(ray_slope_x, p.cx, p.fx, p.image_width, p.frustum_margin);
+  const float slope_y = ClampRaySlope(ray_slope_y, p.cy, p.fy, p.image_height, p.frustum_margin);
+  precise float jacobian[6] = float[6](DivideRn(p.fx, camera_z), 0.0, DivideRn(-p.fx * slope_x, camera_z), 0.0,
+                                       DivideRn(p.fy, camera_z), DivideRn(-p.fy * slope_y, camera_z));
+  precise float world[6];
+  for (int row = 0; row < 2; ++row) {
+    for (int column = 0; column < 3; ++column) {
+      world[row * 3 + column] = jacobian[row * 3] * p.rotation[column] +
+                                jacobian[row * 3 + 1] * p.rotation[3 + column] +
+                                jacobian[row * 3 + 2] * p.rotation[6 + column];
+    }
+  }
+  jacobian_world = world;
+}
+
+void CalculatePixelCovariance(float jacobian_world[6], float covariance[9],
+                              out float covariance_pixel_raw[4]) {
+  precise float jacobian_covariance[6];
+  for (int row = 0; row < 2; ++row) {
+    for (int column = 0; column < 3; ++column) {
+      jacobian_covariance[row * 3 + column] =
+          jacobian_world[row * 3] * covariance[column] +
+          jacobian_world[row * 3 + 1] * covariance[3 + column] +
+          jacobian_world[row * 3 + 2] * covariance[6 + column];
+    }
+  }
+  precise float pixel[4];
+  for (int row = 0; row < 2; ++row) {
+    for (int column = 0; column < 2; ++column) {
+      pixel[row * 2 + column] = jacobian_covariance[row * 3] * jacobian_world[column * 3] +
+                                jacobian_covariance[row * 3 + 1] * jacobian_world[column * 3 + 1] +
+                                jacobian_covariance[row * 3 + 2] * jacobian_world[column * 3 + 2];
+    }
+  }
+  covariance_pixel_raw = pixel;
+}
+
+float CalculateOpacityCompensation(float determinant_raw, float determinant_dilated) {
+  precise float ratio = DivideRn(determinant_raw, determinant_dilated);
+  precise float opacity_compensation = SqrtRn(0.0 < ratio ? ratio : 0.0);
+  return opacity_compensation;
+}
+
+bool CalculateDilatedCovariance(float covariance_pixel_raw[4], out float dilated[4],
+                                out float compensation) {
+  precise float symmetric_00 = 0.5 * (covariance_pixel_raw[0] + covariance_pixel_raw[0]);
+  precise float symmetric_01 = 0.5 * (covariance_pixel_raw[1] + covariance_pixel_raw[2]);
+  precise float symmetric_10 = 0.5 * (covariance_pixel_raw[2] + covariance_pixel_raw[1]);
+  precise float symmetric_11 = 0.5 * (covariance_pixel_raw[3] + covariance_pixel_raw[3]);
+  precise float dilated_00 = symmetric_00 + p.dilation;
+  const float dilated_01 = symmetric_01;
+  const float dilated_10 = symmetric_10;
+  precise float dilated_11 = symmetric_11 + p.dilation;
+  precise float determinant_raw = symmetric_00 * symmetric_11 - symmetric_10 * symmetric_01;
+  precise float determinant_dilated = dilated_00 * dilated_11 - dilated_10 * dilated_01;
+  if (!IsFinite(dilated_00) || !IsFinite(dilated_01) || !IsFinite(dilated_10) ||
+      !IsFinite(dilated_11) || !(determinant_dilated > 0.0)) {
+    return false;
+  }
+  dilated = float[4](dilated_00, dilated_01, dilated_10, dilated_11);
+  compensation = CalculateOpacityCompensation(determinant_raw, determinant_dilated);
+  return true;
+}
+
+void CalculateMeanPixel(float point_camera[3], out float mean_x, out float mean_y) {
+  const float camera_z = point_camera[2];
+  precise float mean_pixel_x = DivideRn(p.fx * point_camera[0], camera_z) + p.cx;
+  precise float mean_pixel_y = DivideRn(p.fy * point_camera[1], camera_z) + p.cy;
+  mean_x = mean_pixel_x;
+  mean_y = mean_pixel_y;
+}
+
+bool CalculateConic(float dilated[4], inout ScreenEllipse ellipse) {
+  const float variance_x = dilated[0];
+  precise float covariance_xy = 0.5 * (dilated[1] + dilated[2]);
+  const float variance_y = dilated[3];
+  precise float determinant = variance_x * variance_y - covariance_xy * covariance_xy;
+  if (!(variance_x > 0.0) || !(variance_y > 0.0) || !(determinant > 0.0)) {
+    return false;
+  }
+  precise float inverse_determinant = DivideRn(1.0, determinant);
+  precise float conic_a = variance_y * inverse_determinant;
+  precise float conic_b = -covariance_xy * inverse_determinant;
+  precise float conic_c = variance_x * inverse_determinant;
+  precise float half_trace = 0.5 * (variance_x + variance_y);
+  precise float half_difference = 0.5 * (variance_x - variance_y);
+  precise float largest_eigenvalue =
+      half_trace + SqrtRn(half_difference * half_difference + covariance_xy * covariance_xy);
+  precise float radius = 3.0 * SqrtRn(largest_eigenvalue);
+  if (!IsFinite(conic_a) || !IsFinite(conic_b) || !IsFinite(conic_c) || !IsFinite(radius)) {
+    return false;
+  }
+  ellipse.variance_x = variance_x;
+  ellipse.variance_y = variance_y;
+  ellipse.conic_a = conic_a;
+  ellipse.conic_b = conic_b;
+  ellipse.conic_c = conic_c;
+  ellipse.radius = radius;
+  return true;
+}
+
+bool CalculateScreenEllipse(float point_camera[3], float covariance_pixel_raw[4],
+                            out ScreenEllipse ellipse) {
+  float dilated[4];
+  float compensation;
+  if (!CalculateDilatedCovariance(covariance_pixel_raw, dilated, compensation)) {
+    return false;
+  }
+  float mean_x;
+  float mean_y;
+  CalculateMeanPixel(point_camera, mean_x, mean_y);
+  if (!IsFinite(mean_x) || !IsFinite(mean_y) || !IsFinite(compensation)) {
+    return false;
+  }
+  ellipse.mean_x = mean_x;
+  ellipse.mean_y = mean_y;
+  ellipse.compensation = compensation;
+  return CalculateConic(dilated, ellipse) && ellipse.radius > 0.0;
+}
+
+int ClampToImage(float bound, int image_extent) {
+  const float lower_clamped = bound < 0.0 ? 0.0 : bound;
+  const float extent = float(image_extent);
+  return int(extent < lower_clamped ? extent : lower_clamped);
+}
+
+PixelRectangle CalculatePixelRectangle(float mean_x, float mean_y, float reach_x,
+                                       float reach_y) {
+  precise float extent_min_x = mean_x - reach_x;
+  precise float extent_min_y = mean_y - reach_y;
+  precise float extent_max_x = mean_x + reach_x;
+  precise float extent_max_y = mean_y + reach_y;
+  return PixelRectangle(ClampToImage(floor(extent_min_x), p.image_width),
+                        ClampToImage(floor(extent_min_y), p.image_height),
+                        ClampToImage(ceil(extent_max_x), p.image_width),
+                        ClampToImage(ceil(extent_max_y), p.image_height));
+}
+
+bool IsNonEmpty(PixelRectangle rectangle) {
+  return rectangle.max_x > rectangle.min_x && rectangle.max_y > rectangle.min_y;
+}
+
+float CalculateOpacity(float logit_opacity, float compensation) {
+  precise float activated_opacity = DivideRn(1.0, 1.0 + exp(-logit_opacity));
+  precise float opacity = activated_opacity * compensation;
+  return opacity;
+}
+
+void CalculateViewDirection(GaussianRecord gaussian, out float x, out float y, out float z) {
+  precise float direction_x = gaussian.mean_x - p.camera_center[0];
+  precise float direction_y = gaussian.mean_y - p.camera_center[1];
+  precise float direction_z = gaussian.mean_z - p.camera_center[2];
+  precise float direction_norm =
+      SqrtRn(direction_x * direction_x + direction_y * direction_y + direction_z * direction_z);
+  precise float unit_x = 0.0;
+  precise float unit_y = 0.0;
+  precise float unit_z = 0.0;
+  if (direction_norm > 0.0) {
+    unit_x = DivideRn(direction_x, direction_norm);
+    unit_y = DivideRn(direction_y, direction_norm);
+    unit_z = DivideRn(direction_z, direction_norm);
+  }
+  x = unit_x;
+  y = unit_y;
+  z = unit_z;
+}
+
+void TurnIntoEntityFrame(GpuSplatEntity entity, inout float x, inout float y, inout float z) {
+  const vec3 axis = vec3(entity.turn_x, entity.turn_y, entity.turn_z);
+  const vec3 direction = vec3(x, y, z);
+  precise vec3 twice = 2.0 * cross(direction, axis);
+  precise vec3 local = direction + entity.turn_w * twice + cross(twice, axis);
+  x = local.x;
+  y = local.y;
+  z = local.z;
+}
+
+int CalculateShBasis(float x, float y, float z, out float basis[16]) {
+  precise float values[16];
+  values[0] = 0.28209479177387814;
+  int basis_count = 1;
+  if (p.sh_degree >= 1) {
+    values[1] = -0.4886025119029199 * y;
+    values[2] = 0.4886025119029199 * z;
+    values[3] = -0.4886025119029199 * x;
+    basis_count = 4;
+  }
+  if (p.sh_degree >= 2) {
+    precise float xx = x * x;
+    precise float yy = y * y;
+    precise float zz = z * z;
+    values[4] = 1.0925484305920792 * x * y;
+    values[5] = -1.0925484305920792 * y * z;
+    values[6] = 0.31539156525252005 * (2.0 * zz - xx - yy);
+    values[7] = -1.0925484305920792 * x * z;
+    values[8] = 0.5462742152960396 * (xx - yy);
+    basis_count = 9;
+  }
+  if (p.sh_degree >= 3) {
+    precise float xx = x * x;
+    precise float yy = y * y;
+    precise float zz = z * z;
+    values[9] = -0.5900435899266435 * y * (3.0 * xx - yy);
+    values[10] = 2.890611442640554 * x * y * z;
+    values[11] = -0.4570457994644658 * y * (4.0 * zz - xx - yy);
+    values[12] = 0.3731763325901154 * z * (2.0 * zz - 3.0 * xx - 3.0 * yy);
+    values[13] = -0.4570457994644658 * x * (4.0 * zz - xx - yy);
+    values[14] = 1.445305721320277 * z * (xx - yy);
+    values[15] = -0.5900435899266435 * x * (xx - 3.0 * yy);
+    basis_count = 16;
+  }
+  basis = values;
+  return basis_count;
+}
+
+float Coefficient(uint column, uint count, uint index) {
+  return gaussians[(11u + column) * count + index];
+}
+
+void CalculateColor(uint index, GaussianRecord gaussian, GpuSplatEntity entity,
+                    out float color[3]) {
+  float x;
+  float y;
+  float z;
+  CalculateViewDirection(gaussian, x, y, z);
+  if ((entity.flags & kEntityMoved) != 0u) {
+    TurnIntoEntityFrame(entity, x, y, z);
+  }
+  float basis[16];
+  const int basis_count = CalculateShBasis(x, y, z, basis);
+  const uint n = uint(p.gaussian_count);
+  precise float raw_color[3] = float[3](0.5, 0.5, 0.5);
+  for (int basis_index = 0; basis_index < basis_count; ++basis_index) {
+    for (int channel = 0; channel < 3; ++channel) {
+      raw_color[channel] += basis[basis_index] * Coefficient(uint(3 * basis_index + channel), n, index);
+    }
+  }
+  for (int channel = 0; channel < 3; ++channel) {
+    raw_color[channel] = raw_color[channel] < 0.0 ? 0.0 : raw_color[channel];
+  }
+  color = raw_color;
+}
+
+bool TightenToAlphaReach(float opacity, ScreenEllipse ellipse, inout PixelRectangle rectangle) {
+  precise float alpha_threshold = 0.999 * p.min_alpha;
+  if (!(opacity >= alpha_threshold)) {
+    return false;
+  }
+  precise float q_max = 2.0 * log(DivideRn(opacity, 0.999 * p.min_alpha));
+  precise float padded_q = q_max * 1.00001;
+  precise float reach_x = SqrtRn(padded_q * ellipse.variance_x) * 1.001 + 0.01;
+  precise float reach_y = SqrtRn(padded_q * ellipse.variance_y) * 1.001 + 0.01;
+  if (IsFinite(reach_x) && IsFinite(reach_y) &&
+      (reach_x < ellipse.radius || reach_y < ellipse.radius)) {
+    reach_x = min(reach_x, ellipse.radius);
+    reach_y = min(reach_y, ellipse.radius);
+    rectangle = CalculatePixelRectangle(ellipse.mean_x, ellipse.mean_y, reach_x, reach_y);
+    return IsNonEmpty(rectangle);
+  }
+  return true;
+}
+
+void WriteSplat(ScreenEllipse ellipse, float opacity, float color[3], PixelRectangle rectangle,
+                inout GpuSplat splat) {
+  splat.mean_x = ellipse.mean_x;
+  splat.mean_y = ellipse.mean_y;
+  splat.conic_a = ellipse.conic_a;
+  splat.conic_b = ellipse.conic_b;
+  splat.conic_c = ellipse.conic_c;
+  splat.opacity = opacity;
+  splat.color_red = color[0];
+  splat.color_green = color[1];
+  splat.color_blue = color[2];
+  splat.pixel_min_x = rectangle.min_x;
+  splat.pixel_min_y = rectangle.min_y;
+  splat.pixel_max_x = rectangle.max_x;
+  splat.pixel_max_y = rectangle.max_y;
+  splat.tile_min_x = rectangle.min_x / p.tile_size;
+  splat.tile_min_y = rectangle.min_y / p.tile_size;
+  splat.tile_max_x = (rectangle.max_x + p.tile_size - 1) / p.tile_size;
+  splat.tile_max_y = (rectangle.max_y + p.tile_size - 1) / p.tile_size;
+}
+
+bool ProjectGaussian(uint index, inout GpuSplat splat, inout float depth,
+                     inout float compensation) {
+  const uint row = RowOf(index);
+  GaussianRecord gaussian;
+  GpuSplatEntity entity;
+  if (!ReadPlacedGaussian(row, gaussian, entity) || !IsFiniteGaussian(gaussian)) {
+    return false;
+  }
+  const float smoothing_variance =
+      p.has_smoothing != 0 ? smoothing[kSmoothingVariance * uint(p.gaussian_count) + row] : 0.0;
+  float covariance[9];
+  float smoothing_compensation;
+  CalculateWorldCovariance(gaussian, smoothing_variance, covariance, smoothing_compensation);
+  float point_camera[3];
+  TransformToCamera(gaussian, point_camera);
+  const float camera_z = point_camera[2];
+  if (!(camera_z > p.near_depth)) {
+    return false;
+  }
+  float jacobian_world[6];
+  CalculateWorldJacobian(point_camera, jacobian_world);
+  float covariance_pixel_raw[4];
+  CalculatePixelCovariance(jacobian_world, covariance, covariance_pixel_raw);
+  ScreenEllipse ellipse;
+  if (!CalculateScreenEllipse(point_camera, covariance_pixel_raw, ellipse)) {
+    return false;
+  }
+  PixelRectangle rectangle =
+      CalculatePixelRectangle(ellipse.mean_x, ellipse.mean_y, ellipse.radius, ellipse.radius);
+  if (!IsNonEmpty(rectangle)) {
+    return false;
+  }
+  precise float opacity =
+      CalculateOpacity(gaussian.logit_opacity, ellipse.compensation * smoothing_compensation);
+  if (p.page_capacity > 0) {
+    opacity *= drawn_page_fades[index / uint(p.page_capacity)];
+  }
+  opacity *= OpacityScaleOf(entity);
+  float color[3];
+  CalculateColor(row, gaussian, entity, color);
+  if (!IsFinite(color[0]) || !IsFinite(color[1]) || !IsFinite(color[2]) || !IsFinite(opacity)) {
+    return false;
+  }
+  if (p.cull_tiles != 0 && !TightenToAlphaReach(opacity, ellipse, rectangle)) {
+    return false;
+  }
+  depth = camera_z;
+  compensation = ellipse.compensation;
+  WriteSplat(ellipse, opacity, color, rectangle, splat);
+  return true;
+}
+
+void WriteProjection(uint index, GpuSplat splat, float depth, float compensation,
+                     uint tile_count) {
+  projected[index] = splat;
+  depths[index] = depth;
+  compensations[index] = compensation;
+  tile_counts[index] = tile_count;
+  visible_flags[index] = tile_count > 0u ? 1u : 0u;
+}
+
+uvec2 ProjectPerSubgroup(uint group) {
+  uint visible_partial = 0u;
+  uint entry_partial = 0u;
+  const uint subgroup_count = gl_NumWorkGroups.x * gl_NumSubgroups;
+  for (uint index = group * gl_NumSubgroups + gl_SubgroupID; index < uint(p.projected_count);
+       index += subgroup_count) {
+    GpuSplat splat =
+        GpuSplat(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    float depth = 0.0;
+    float compensation = 0.0;
+    const bool is_projected = ProjectGaussian(index, splat, depth, compensation);
+    uint tile_count = 0u;
+    if (any(notEqual(subgroupBallot(is_projected), uvec4(0u)))) {
+      tile_count = CountTilesInSubgroup(splat, p.cull_tiles != 0, p.tile_size, p.min_alpha);
+    }
+    tile_count = is_projected ? tile_count : 0u;
+    if (subgroupElect()) {
+      WriteProjection(index, splat, depth, compensation, tile_count);
+      visible_partial += tile_count > 0u ? 1u : 0u;
+      entry_partial += tile_count;
+    }
+  }
+  return uvec2(visible_partial, entry_partial);
+}
+
+uvec2 ProjectPerThread() {
+  const uint index = gl_GlobalInvocationID.x;
+  uint tile_count = 0u;
+  GpuSplat splat = GpuSplat(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0, 0);
+  bool is_cooperative = false;
+  const bool is_gaussian = index < uint(p.projected_count);
+  float depth = 0.0;
+  float compensation = 0.0;
+  if (is_gaussian && ProjectGaussian(index, splat, depth, compensation)) {
+    precise float alpha_threshold = 0.999 * p.min_alpha;
+    is_cooperative = p.cull_tiles != 0 && !(splat.opacity < alpha_threshold) &&
+                     TileRectangleArea(splat, splat.tile_min_y, splat.tile_max_y) >=
+                         kCooperativeTileMinimum;
+    if (!is_cooperative) {
+      tile_count = CountTiles(splat, p.cull_tiles != 0, p.tile_size, p.min_alpha);
+    }
+  }
+  const uint cooperative_count =
+      CountTilesCooperatively(splat, is_cooperative, p.tile_size, p.min_alpha);
+  if (is_cooperative) {
+    tile_count = cooperative_count;
+  }
+  if (is_gaussian) {
+    WriteProjection(index, splat, depth, compensation, tile_count);
+  }
+  return uvec2(tile_count > 0u ? 1u : 0u, tile_count);
+}
+
+void WriteBlockSums(uint local, uint group, uvec2 partial) {
+  visible_partials[local] = partial.x;
+  entry_partials[local] = partial.y;
+  barrier();
+  for (uint stride = kThreadgroupSize / 2u; stride > 0u; stride /= 2u) {
+    if (local < stride) {
+      visible_partials[local] += visible_partials[local + stride];
+      entry_partials[local] += entry_partials[local + stride];
+    }
+    barrier();
+  }
+  if (local == 0u) {
+    block_sums[2u * group] = visible_partials[0];
+    block_sums[2u * group + 1u] = entry_partials[0];
+  }
+}
+
+void main() {
+  const uint group = gl_WorkGroupID.x;
+  uvec2 partial;
+  if (p.subgroup_per_gaussian != 0) {
+    partial = ProjectPerSubgroup(group);
+  } else {
+    partial = ProjectPerThread();
+  }
+  WriteBlockSums(gl_LocalInvocationIndex, group, partial);
+}

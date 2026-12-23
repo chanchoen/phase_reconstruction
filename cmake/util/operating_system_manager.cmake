@@ -1,0 +1,50 @@
+if(WIN32)
+	set(kPlatform "windows")
+	set(kPlatformDir "windows")
+elseif(APPLE)
+	set(kPlatform "macos")
+	set(kPlatformDir "posix")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	set(kPlatform "linux")
+	set(kPlatformDir "posix")
+else()
+	message(FATAL_ERROR "BUILD SYSTEM : Unsupported operating system (${CMAKE_SYSTEM_NAME})")
+endif()
+
+message(STATUS "BUILD SYSTEM : ${kPlatform} (platform sources: ${kPlatformDir})")
+
+unset(phase_git_executable)
+
+find_package(Git QUIET)
+if(GIT_FOUND AND GIT_EXECUTABLE)
+  set(phase_git_executable "${GIT_EXECUTABLE}")
+else()
+  find_program(phase_git_executable NAMES git git.exe)
+endif()
+
+if(NOT phase_git_executable)
+  message(FATAL_ERROR "GIT not found. Install git and ensure it is in PATH.")
+endif()
+
+message(STATUS "GIT : executable-path=${phase_git_executable}")
+
+function(ExternalLibraryPath)
+    set(options shared)
+    set(one_value_args dir name debug_postfix out_path)
+    cmake_parse_arguments(parsed_args "${options}" "${one_value_args}" "" ${ARGN})
+
+    if(parsed_args_shared)
+        set(prefix "${CMAKE_SHARED_LIBRARY_PREFIX}")
+        set(suffix "${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    else()
+        set(prefix "${CMAKE_STATIC_LIBRARY_PREFIX}")
+        set(suffix "${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    endif()
+
+    set(postfix "")
+    if(parsed_args_debug_postfix)
+        set(postfix "$<$<CONFIG:Debug>:${parsed_args_debug_postfix}>")
+    endif()
+
+    set(${parsed_args_out_path} "${parsed_args_dir}/${prefix}${parsed_args_name}${postfix}${suffix}" PARENT_SCOPE)
+endfunction()

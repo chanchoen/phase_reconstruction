@@ -1,0 +1,47 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "feature_matching/descriptor_match_layout.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = PHASE_SFM_MATCH_BINDING) writeonly buffer MatchBuffer {
+  uint matches[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_TARGET_PARTIAL_BINDING) readonly buffer
+    TargetPartialBuffer {
+  GpuTargetPartial target_partials[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_REVERSE_ROWS_BINDING) readonly buffer
+    ReverseRowsBuffer {
+  GpuReverseRows reverse_rows[];
+};
+
+uint FindReverseRows(uint reverse_row) {
+  uint first = 0u;
+  uint last = constants.item_count - 1u;
+  while (first < last) {
+    const uint middle = (first + last + 1u) / 2u;
+    if (reverse_rows[middle].first_reverse_row <= reverse_row) {
+      first = middle;
+    } else {
+      last = middle - 1u;
+    }
+  }
+  return first;
+}
+
+void main() {
+  const uint reverse_row = gl_GlobalInvocationID.x;
+  if (reverse_row >= constants.row_count) {
+    return;
+  }
+  const GpuReverseRows rows = reverse_rows[FindReverseRows(reverse_row)];
+  const uint target = reverse_row - rows.first_reverse_row;
+  DescriptorCandidates merged = NoDescriptorCandidates();
+  for (uint tile = 0u; tile < rows.tile_count; ++tile) {
+    const GpuTargetPartial partial = target_partials[rows.partial_offset + tile * rows.row_count + target];
+    merged = MergeDescriptorCandidates(merged, partial.best, partial.second, partial.best_query);
+  }
+  matches[rows.first_row + target] = AcceptedMatch(merged);
+}

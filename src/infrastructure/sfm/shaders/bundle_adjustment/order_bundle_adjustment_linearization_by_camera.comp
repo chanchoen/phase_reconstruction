@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "bundle_adjustment/bundle_adjustment_layout.glsl"
+
+#include "common/order_linearization_by_camera.glsl"

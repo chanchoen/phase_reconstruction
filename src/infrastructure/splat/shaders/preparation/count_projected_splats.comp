@@ -1,0 +1,51 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "preparation/device_counts.glsl"
+#include "preparation/preparation_types.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer BlockSumBuffer {
+  uint block_sums[];
+};
+layout(std430, set = 0, binding = 1) writeonly buffer DeviceCountBuffer {
+  uint device_counts[];
+};
+
+layout(push_constant, std430) uniform CountConstants {
+  uint group_count;
+}
+constants;
+
+shared uint visible_partials[kThreadgroupSize];
+shared uint entry_partials[kThreadgroupSize];
+
+uint SaturatingAdd(uint first, uint second) {
+  const uint sum = first + second;
+  return sum < first ? 0xffffffffu : sum;
+}
+
+void main() {
+  const uint local = gl_LocalInvocationIndex;
+  uint visible = 0u;
+  uint entries = 0u;
+  for (uint group = local; group < constants.group_count; group += kThreadgroupSize) {
+    visible += block_sums[2u * group];
+    entries = SaturatingAdd(entries, block_sums[2u * group + 1u]);
+  }
+  visible_partials[local] = visible;
+  entry_partials[local] = entries;
+  barrier();
+  for (uint stride = kThreadgroupSize / 2u; stride > 0u; stride /= 2u) {
+    if (local < stride) {
+      visible_partials[local] += visible_partials[local + stride];
+      entry_partials[local] = SaturatingAdd(entry_partials[local], entry_partials[local + stride]);
+    }
+    barrier();
+  }
+  if (local == 0u) {
+    device_counts[kVisibleCountSlot] = visible_partials[0];
+    device_counts[kEntryCountSlot] = entry_partials[0];
+  }
+}

@@ -1,0 +1,84 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "feature_extraction/scale_space_layout.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = PHASE_SFM_FEATURE_BINDING) writeonly buffer FeatureBuffer {
+  GpuFeature features[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_ORIENTATION_BINDING) readonly buffer
+    OrientationBuffer {
+  float orientations[];
+};
+layout(std430, set = 0, binding = PHASE_SFM_DESCRIPTOR_BIN_BINDING) readonly buffer
+    DescriptorBinBuffer {
+  float descriptor_bins[];
+};
+
+const float kDescriptorClamp = 0.2;
+const float kDescriptorNorm = 512.0;
+const float kMaxDescriptorCode = 255.0;
+const uint kCodesPerWord = 4u;
+const uint kBitsPerCode = 8u;
+
+struct ClampedBins {
+  float norm;
+  float sum;
+};
+
+float CalculateBinNorm(uint bins) {
+  float squared_norm = 0.0;
+  for (uint element = 0u; element < kDescriptorSize; ++element) {
+    squared_norm += descriptor_bins[bins + element] * descriptor_bins[bins + element];
+  }
+  return sqrt(squared_norm) + kFloatEpsilon;
+}
+
+ClampedBins CalculateClampedBins(uint bins, float norm) {
+  float clamped_squared_norm = 0.0;
+  float clamped_sum = 0.0;
+  for (uint element = 0u; element < kDescriptorSize; ++element) {
+    const float value = min(descriptor_bins[bins + element] / norm, kDescriptorClamp);
+    clamped_squared_norm += value * value;
+    clamped_sum += value;
+  }
+  ClampedBins clamped;
+  clamped.norm = sqrt(clamped_squared_norm) + kFloatEpsilon;
+  clamped.sum = max(clamped_sum / clamped.norm, kFloatEpsilon);
+  return clamped;
+}
+
+uint EncodeWord(uint bins, uint word, float norm, ClampedBins clamped) {
+  uint codes = 0u;
+  for (uint element = 0u; element < kCodesPerWord; ++element) {
+    const float value =
+        min(descriptor_bins[bins + word * kCodesPerWord + element] / norm, kDescriptorClamp) /
+        clamped.norm;
+    const float code =
+        min(floor(kDescriptorNorm * sqrt(value / clamped.sum) + 0.5), kMaxDescriptorCode);
+    codes |= uint(code) << (kBitsPerCode * element);
+  }
+  return codes;
+}
+
+void main() {
+  const uint slot = gl_GlobalInvocationID.x;
+  if (slot >= constants.item_count) {
+    return;
+  }
+  const float orientation = orientations[slot];
+  if (orientation < 0.0) {
+    features[slot].is_valid = 0u;
+    return;
+  }
+  const uint bins = slot * kDescriptorSize;
+  const float norm = CalculateBinNorm(bins);
+  const ClampedBins clamped = CalculateClampedBins(bins, norm);
+  features[slot].is_valid = 1u;
+  features[slot].orientation = orientation;
+  for (uint word = 0u; word < kDescriptorWordCount; ++word) {
+    features[slot].descriptor_words[word] = EncodeWord(bins, word, norm, clamped);
+  }
+}

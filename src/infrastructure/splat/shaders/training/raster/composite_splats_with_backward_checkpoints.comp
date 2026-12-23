@@ -1,0 +1,96 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "common/correctly_rounded.glsl"
+#include "common/splat_contract.glsl"
+#include "training/raster/splat_backward_contract.glsl"
+
+#include "training/raster/backward_chunk.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SplatBuffer {
+  GpuSplat splats[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer ImageBuffer {
+  float image_values[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer TileOffsetBuffer {
+  int tile_offsets[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer TileSplatBuffer {
+  int tile_splats[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer CheckpointBuffer {
+  vec4 checkpoints[];
+};
+layout(std430, set = 0, binding = 6) writeonly buffer PixelFinalBuffer {
+  vec4 pixel_finals[];
+};
+layout(std430, set = 0, binding = 7) writeonly buffer PixelLastBuffer {
+  int pixel_lasts[];
+};
+
+layout(push_constant, std430) uniform CompositingRowsConstants {
+  layout(offset = 0) GpuCompositingParameters parameters;
+  layout(offset = 44) int tile_row_begin;
+  layout(offset = 48) int tile_row_end;
+}
+constants;
+
+#include "training/raster/splat_compositing_output.glsl"
+#include "common/splat_tile_batch.glsl"
+
+void main() {
+  const GpuCompositingParameters parameters = constants.parameters;
+  const int x = int(gl_GlobalInvocationID.x);
+  const int y = constants.tile_row_begin * kTileSize + int(gl_GlobalInvocationID.y);
+  const bool is_inside = x < parameters.image_width && y < parameters.image_height &&
+                         y < constants.tile_row_end * kTileSize;
+  precise float center_x = float(x) + 0.5;
+  precise float center_y = float(y) + 0.5;
+  const int local_index = int(gl_LocalInvocationIndex);
+  const int band_tile = int(gl_WorkGroupID.y) * parameters.tile_count_x + int(gl_WorkGroupID.x);
+  const int tile = (constants.tile_row_begin + int(gl_WorkGroupID.y)) * parameters.tile_count_x +
+                   int(gl_WorkGroupID.x);
+  const int begin = tile_offsets[tile];
+  const int list_end = tile_offsets[tile + 1];
+  const int checkpoint_base = begin / kChunk + band_tile;
+
+  PixelAccumulator accumulator = PixelAccumulator(0.0, 0.0, 0.0, 1.0);
+  int last = -1;
+  bool is_done = !is_inside;
+  BeginSplatTileBatches(is_done);
+  for (int batch_begin = begin; batch_begin < list_end; batch_begin += kSplatTileBatchSize) {
+    if (!LoadSplatTileBatch(batch_begin, list_end)) {
+      break;
+    }
+    const int count = SplatTileBatchCount(batch_begin, list_end);
+    for (int slot = 0; slot < count && !is_done; ++slot) {
+      const int entry = batch_begin + slot;
+      if ((entry - begin) % kChunk == 0) {
+        checkpoints[(checkpoint_base + (entry - begin) / kChunk) * kTilePixels + local_index] =
+            vec4(accumulator.red, accumulator.green, accumulator.blue,
+                 accumulator.transmittance);
+      }
+      const GpuSplat splat = BatchedSplat(slot);
+      const SplatPixelAlpha pixel_alpha =
+          EvaluateSplatPixelAlpha(splat, x, y, center_x, center_y, parameters);
+      if (!pixel_alpha.is_contributing) {
+        continue;
+      }
+      last = entry;
+      AccumulateFrontToBack(accumulator, splat, pixel_alpha.alpha);
+      if (accumulator.transmittance < parameters.transmittance_epsilon) {
+        is_done = true;
+        FinishSplatTileBatchPixel();
+      }
+    }
+  }
+  if (is_inside) {
+    WritePixel(accumulator, x, y, parameters);
+  }
+  pixel_finals[band_tile * kTilePixels + local_index] =
+      vec4(accumulator.red, accumulator.green, accumulator.blue, accumulator.transmittance);
+  pixel_lasts[band_tile * kTilePixels + local_index] = last;
+}

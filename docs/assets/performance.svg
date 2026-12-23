@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="526" viewBox="0 0 1024 526" role="img" aria-labelledby="title description">
+<title id="title">Phase reconstruction benchmark on Mip-NeRF 360</title>
+<desc id="description">Garden and Kitchen stage times on a shared scale, followed by total time, held-out image quality, Gaussian counts, peak memory and output size.</desc>
+<style>
+text { font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif }
+.mono { font-family: "IBM Plex Mono", "SFMono-Regular", "Cascadia Mono", Consolas, monospace }
+</style>
+<rect x=".5" y=".5" width="1023" height="525" rx="14" fill="#18191C" stroke="#2A2C31"/>
+<text x="30" y="43" fill="#ECEDEF" font-size="22" font-weight="600">Benchmark</text>
+<text x="174" y="43" class="mono" fill="#A9ADB5" font-size="16" font-weight="400">Mip-NeRF 360   ·   Garden 185 photos   ·   Kitchen 279 photos</text>
+<text x="30" y="89" fill="#ECEDEF" font-size="18" font-weight="600">Pose Solve</text>
+<text x="30" y="114" fill="#8A8F99" font-size="15" font-weight="400">Photo input, camera poses and export</text>
+<text x="326" y="87" fill="#A9ADB5" font-size="16" font-weight="400">Garden</text>
+<rect x="403" y="75" width="385.78" height="12" rx="6" fill="#F68C36"/>
+<text x="802.78" y="87" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">36.6 s</text>
+<text x="326" y="116" fill="#A9ADB5" font-size="16" font-weight="400">Kitchen</text>
+<rect x="403" y="104" width="505.00" height="12" rx="6" fill="#BC5B0E"/>
+<text x="922.0" y="116" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">47.9 s</text>
+<text x="30" y="169" fill="#ECEDEF" font-size="18" font-weight="600">Depth Estimation</text>
+<text x="30" y="194" fill="#8A8F99" font-size="15" font-weight="400">Depth fitting and multi-view fusion</text>
+<text x="326" y="167" fill="#A9ADB5" font-size="16" font-weight="400">Garden</text>
+<rect x="403" y="155" width="221.04" height="12" rx="6" fill="#F68C36"/>
+<text x="638.04" y="167" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">21.0 s</text>
+<text x="326" y="196" fill="#A9ADB5" font-size="16" font-weight="400">Kitchen</text>
+<rect x="403" y="184" width="325.50" height="12" rx="6" fill="#BC5B0E"/>
+<text x="742.5" y="196" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">30.9 s</text>
+<text x="30" y="249" fill="#ECEDEF" font-size="18" font-weight="600">Gaussian Splatting</text>
+<text x="30" y="274" fill="#8A8F99" font-size="15" font-weight="400">Standard preset, 5,000 steps</text>
+<text x="326" y="247" fill="#A9ADB5" font-size="16" font-weight="400">Garden</text>
+<rect x="403" y="235" width="424.00" height="12" rx="6" fill="#F68C36"/>
+<text x="841.0" y="247" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">40.2 s</text>
+<text x="326" y="276" fill="#A9ADB5" font-size="16" font-weight="400">Kitchen</text>
+<rect x="403" y="264" width="388.53" height="12" rx="6" fill="#BC5B0E"/>
+<text x="805.53" y="276" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">36.9 s</text>
+<path d="M30 305H994" stroke="#2A2C31"/>
+<text x="30" y="339" fill="#8A8F99" font-size="16" font-weight="400">Scene</text>
+<text x="138" y="339" fill="#8A8F99" font-size="16" font-weight="400">Total time</text>
+<text x="259" y="339" fill="#8A8F99" font-size="16" font-weight="400">PSNR</text>
+<text x="391" y="339" fill="#8A8F99" font-size="16" font-weight="400">SSIM</text>
+<text x="484" y="339" fill="#8A8F99" font-size="16" font-weight="400">Gaussians</text>
+<text x="613" y="339" fill="#8A8F99" font-size="16" font-weight="400">Peak RAM</text>
+<text x="741" y="339" fill="#8A8F99" font-size="16" font-weight="400">Peak GPU</text>
+<text x="868" y="339" fill="#8A8F99" font-size="16" font-weight="400">PLY size</text>
+<text x="30" y="374" fill="#A9ADB5" font-size="16" font-weight="400">Garden</text>
+<text x="138" y="374" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">105.7 s</text>
+<text x="259" y="374" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">27.69 dB</text>
+<text x="391" y="374" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">0.859</text>
+<text x="484" y="374" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">749,992</text>
+<text x="613" y="374" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">2.34 GB</text>
+<text x="741" y="374" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">2.86 GB</text>
+<text x="868" y="374" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">186.0 MB</text>
+<text x="30" y="408" fill="#A9ADB5" font-size="16" font-weight="400">Kitchen</text>
+<text x="138" y="408" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">119.4 s</text>
+<text x="259" y="408" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">31.02 dB</text>
+<text x="391" y="408" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">0.938</text>
+<text x="484" y="408" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">545,680</text>
+<text x="613" y="408" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">2.86 GB</text>
+<text x="741" y="408" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">2.42 GB</text>
+<text x="868" y="408" class="mono" fill="#ECEDEF" font-size="18" font-weight="500">135.3 MB</text>
+<text x="30" y="460" fill="#8A8F99" font-size="16" font-weight="400">Median of three runs per scene on Windows 11 with a GeForce RTX 4070 Laptop GPU (8 GB).</text>
+<text x="30" y="487" fill="#8A8F99" font-size="16" font-weight="400">Total time also includes startup, initialization, evaluation and file I/O.</text>
+</svg>

@@ -1,0 +1,34 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "preparation/tile_culling.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SortedSplatBuffer {
+  GpuSplat sorted_splats[];
+};
+layout(std430, set = 0, binding = 2) buffer RowCountBuffer {
+  uint row_counts[];
+};
+
+layout(push_constant, std430) uniform TileConstants {
+  GpuTileParameters parameters;
+}
+constants;
+
+void main() {
+  const GpuTileParameters parameters = constants.parameters;
+  const uint slot = gl_GlobalInvocationID.x;
+  if (slot >= parameters.splat_count) {
+    return;
+  }
+  const GpuSplat splat = sorted_splats[slot];
+  for (int tile_y = splat.tile_min_y; tile_y < splat.tile_max_y; ++tile_y) {
+    const uint count = CountTilesInRows(splat, tile_y, tile_y + 1, parameters);
+    if (count > 0u) {
+      atomicAdd(row_counts[tile_y], count);
+    }
+  }
+}

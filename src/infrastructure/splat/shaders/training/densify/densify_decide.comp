@@ -1,0 +1,124 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/densify/densify_common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ParameterBuffer {
+  float parameters[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer DensifyBuffer {
+  float densify[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer PlanBuffer {
+  uint plans[];
+};
+layout(std430, set = 0, binding = 3) writeonly buffer RowCountBuffer {
+  uint row_counts[];
+};
+layout(std430, set = 0, binding = 4) buffer CounterBuffer {
+  uint counters[];
+};
+
+layout(push_constant, std430) uniform DecideConstants {
+  uint count;
+  uint is_structure_tick;
+  float gradient_threshold;
+  float structure_gradient_threshold;
+  float split_ratio;
+  float prune_ratio;
+  float split_power;
+  uint max_split_factor;
+  float min_opacity;
+  float dense_scale;
+  float big_scale;
+  float accept_probability;
+  uint seed;
+  uint prunes_by_removal_cost;
+  float removal_cost_threshold;
+}
+constants;
+
+const uint kKeep = 0u;
+const uint kSplit = 1u;
+const uint kClone = 2u;
+const uint kPrune = 3u;
+
+uint AxisFactor(float eta) {
+  const float raw = ceil(pow(max(eta, 0.0), constants.split_power));
+  return clamp(uint(raw), 1u, constants.max_split_factor);
+}
+
+void main() {
+  const uint index = gl_GlobalInvocationID.x;
+  const uint n = constants.count;
+  if (index >= n) {
+    return;
+  }
+  const float opacity = Sigmoid(parameters[kParameterOpacityColumn * n + index]);
+  const vec3 scale = exp(vec3(parameters[kParameterLogScaleColumn * n + index],
+                              parameters[(kParameterLogScaleColumn + 1u) * n + index],
+                              parameters[(kParameterLogScaleColumn + 2u) * n + index]));
+  const float max_scale = max(scale.x, max(scale.y, scale.z));
+  const float visible = densify[kDensifyVisible * n + index];
+  const float average_gradient =
+      visible > 0.0 ? densify[kDensifyGradientSum * n + index] / visible : 0.0;
+  uint action = kKeep;
+  uvec3 factors = uvec3(1u);
+  if (constants.prunes_by_removal_cost != 0u) {
+    const bool is_observed = densify[kRemovalViews * n + index] > 0.0;
+    if (is_observed && densify[kRemovalCost * n + index] < constants.removal_cost_threshold) {
+      action = kPrune;
+    }
+  } else if (constants.is_structure_tick != 0u) {
+    const float total = densify[kEtaTotal * n + index];
+    const bool is_seen = total > 0.0;
+    const float high_ratio = is_seen ? densify[kEtaHigh * n + index] / total : 0.0;
+    const float low_ratio = is_seen ? densify[kEtaLow * n + index] / total : 0.0;
+    if ((is_seen && low_ratio > constants.prune_ratio) || opacity < constants.min_opacity) {
+      action = kPrune;
+    } else if (is_seen && high_ratio > constants.split_ratio &&
+               average_gradient >= constants.structure_gradient_threshold) {
+      factors = uvec3(AxisFactor(densify[kEtaMax * n + index]),
+                      AxisFactor(densify[(kEtaMax + 1u) * n + index]),
+                      AxisFactor(densify[(kEtaMax + 2u) * n + index]));
+      if (max_scale <= constants.dense_scale || factors.x * factors.y * factors.z <= 1u) {
+        action = kClone;
+        factors = uvec3(1u);
+      } else {
+        action = kSplit;
+      }
+    }
+  } else {
+    if (opacity < constants.min_opacity ||
+        (constants.big_scale > 0.0 && max_scale > constants.big_scale)) {
+      action = kPrune;
+    } else if (average_gradient > constants.gradient_threshold) {
+      action = max_scale > constants.dense_scale ? kSplit : kClone;
+      factors = action == kSplit ? uvec3(2u, 1u, 1u) : uvec3(1u);
+    }
+  }
+  if ((action == kSplit || action == kClone) && constants.accept_probability < 1.0 &&
+      HashUnit(index * 2246822519u + constants.seed) >= constants.accept_probability) {
+    action = kKeep;
+    factors = uvec3(1u);
+  }
+  uint rows = 1u;
+  if (action == kPrune) {
+    rows = 0u;
+  } else if (action == kClone) {
+    rows = 2u;
+  } else if (action == kSplit) {
+    rows = factors.x * factors.y * factors.z;
+  }
+  plans[index] = action | ((factors.x - 1u) << 2u) | ((factors.y - 1u) << 4u) |
+                 ((factors.z - 1u) << 6u);
+  row_counts[index] = rows;
+  if (action == kPrune) {
+    atomicAdd(counters[0], 1u);
+  } else if (rows > 1u) {
+    atomicAdd(counters[1], rows - 1u);
+    atomicAdd(counters[2], 1u);
+  }
+}

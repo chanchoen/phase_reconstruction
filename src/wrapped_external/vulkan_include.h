@@ -1,0 +1,10 @@
+#ifndef WRAPPED_EXTERNAL_VULKAN_INCLUDE_H_
+#define WRAPPED_EXTERNAL_VULKAN_INCLUDE_H_
+
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES
+#endif
+
+#include <vulkan/vulkan.h>
+
+#endif  // WRAPPED_EXTERNAL_VULKAN_INCLUDE_H_

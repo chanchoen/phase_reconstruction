@@ -1,0 +1,36 @@
+{
+  "gsplat": {
+    "source": "https://github.com/nerfstudio-project/gsplat/blob/main/docs/source/tests/eval.rst",
+    "section": "3DGS / Reproduced Metrics, scene-level tables",
+    "reported_commit": "6acdce4",
+    "gpu": "NVIDIA TITAN RTX",
+    "notes": "Train memory in GB as reported. Not a WDDM process counter. Different trainer and protocol.",
+    "rows": [
+      {"scene":"garden",  "iterations":7000,  "psnr":26.30, "ssim":0.833, "lpips":0.123, "train_s":415,  "train_gb":7.57, "gaussians_m":4.48},
+      {"scene":"garden",  "iterations":30000, "psnr":27.32, "ssim":0.865, "lpips":0.075, "train_s":3013, "train_gb":9.88, "gaussians_m":5.84},
+      {"scene":"kitchen", "iterations":7000,  "psnr":28.86, "ssim":0.902, "lpips":0.117, "train_s":389,  "train_gb":2.89, "gaussians_m":1.63},
+      {"scene":"kitchen", "iterations":30000, "psnr":31.16, "ssim":0.926, "lpips":0.094, "train_s":2020, "train_gb":3.17, "gaussians_m":1.79}
+    ]
+  },
+  "pose_backends": {
+    "source": "https://github.com/ShrikanthX/3DGS-Pipeline",
+    "section": "Quantitative Comparison (Garden Scene)",
+    "gpu": "NVIDIA RTX 3070 8 GB",
+    "features": "DISK + DISK-LightGlue",
+    "notes": "Garden. Raw sparse point counts depend on feature density, resolution and filtering. The source time includes training and is not a pose time.",
+    "rows": [
+      {"backend":"COLMAP",  "sparse":101578},
+      {"backend":"GLOMAP",  "sparse":62830},
+      {"backend":"FastMap", "sparse":29595}
+    ]
+  },
+  "mapping_only": {
+    "source": "https://github.com/rsasaki0109/visloc-rs",
+    "section": "ETH3D DSLR, 13 training scenes",
+    "notes": "4 threads, shared input matches. External context only. These are not Mip-NeRF 360 scores.",
+    "rows": [
+      {"mapper":"COLMAP 4.2 incremental","registered":445,"images":454,"mapper_s":200.7,"auc_5_deg":81.7},
+      {"mapper":"COLMAP 4.2 global","registered":454,"images":454,"mapper_s":184.4,"auc_5_deg":81.7}
+    ]
+  }
+}

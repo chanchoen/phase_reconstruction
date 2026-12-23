@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "preparation/preparation_types.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer TileCountBuffer {
+  uint tile_counts[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer VisibleOffsetBuffer {
+  uint visible_offsets[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer DepthBuffer {
+  float depths[];
+};
+layout(std430, set = 0, binding = 4) writeonly buffer KeyBuffer {
+  uint keys[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer ValueBuffer {
+  uint values[];
+};
+
+layout(push_constant, std430) uniform CompactConstants {
+  uint gaussian_count;
+}
+constants;
+
+void main() {
+  const uint index = gl_GlobalInvocationID.x;
+  if (index >= constants.gaussian_count || tile_counts[index] == 0u) {
+    return;
+  }
+  const uint slot = visible_offsets[index];
+  keys[slot] = floatBitsToUint(depths[index]);
+  values[slot] = index;
+}

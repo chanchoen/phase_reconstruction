@@ -1,0 +1,150 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/densify/densify_common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ParameterBuffer {
+  float parameters[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer MomentBuffer {
+  uint moments[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer DensifyBuffer {
+  float densify[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer PlanBuffer {
+  uint plans[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer OffsetBuffer {
+  uint offsets[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer NextParameterBuffer {
+  float next_parameters[];
+};
+layout(std430, set = 0, binding = 6) writeonly buffer NextMomentBuffer {
+  uint next_moments[];
+};
+layout(std430, set = 0, binding = 7) writeonly buffer NextDensifyBuffer {
+  float next_densify[];
+};
+
+layout(push_constant, std430) uniform WriteConstants {
+  uint count;
+  uint next_count;
+  uint column_count;
+  uint is_structure_tick;
+  float scale_power;
+  float split_shrink;
+  float opacity_cap_logit;
+  uint seed;
+}
+constants;
+
+const uint kSplit = 1u;
+const uint kClone = 2u;
+const uint kPrune = 3u;
+
+void CopyRow(uint source, uint destination, bool keeps_moments, bool keeps_scores) {
+  const uint n = constants.count;
+  const uint m = constants.next_count;
+  for (uint column = 0u; column < constants.column_count; ++column) {
+    next_parameters[column * m + destination] = parameters[column * n + source];
+    next_moments[column * m + destination] = keeps_moments ? moments[column * n + source] : 0u;
+  }
+  for (uint column = 0u; column < kDensifyColumns; ++column) {
+    const bool is_score = column >= kEtaTotal && column < kRemovalCost;
+    const bool is_kept = column == kSmoothingVariance || (keeps_scores && is_score);
+    next_densify[column * m + destination] = is_kept ? densify[column * n + source] : 0.0;
+  }
+}
+
+void WriteGeometry(uint destination, vec3 mean, vec3 log_scale) {
+  const uint m = constants.next_count;
+  for (uint axis = 0u; axis < 3u; ++axis) {
+    next_parameters[(kParameterPositionColumn + axis) * m + destination] = mean[axis];
+    next_parameters[(kParameterLogScaleColumn + axis) * m + destination] = log_scale[axis];
+  }
+}
+
+void CapOpacity(uint destination) {
+  const uint element = kParameterOpacityColumn * constants.next_count + destination;
+  next_parameters[element] = min(next_parameters[element], constants.opacity_cap_logit);
+}
+
+void main() {
+  const uint index = gl_GlobalInvocationID.x;
+  const uint n = constants.count;
+  if (index >= n) {
+    return;
+  }
+  const uint plan = plans[index];
+  const uint action = plan & 3u;
+  if (action == kPrune) {
+    return;
+  }
+  const uint first = offsets[index];
+  const bool carries_scores = constants.is_structure_tick == 0u;
+  const bool caps_opacity = constants.is_structure_tick != 0u;
+  if (action == kClone) {
+    CopyRow(index, first, true, carries_scores);
+    CopyRow(index, first + 1u, false, false);
+    if (caps_opacity) {
+      CapOpacity(first);
+      CapOpacity(first + 1u);
+    }
+    return;
+  }
+  if (action != kSplit) {
+    CopyRow(index, first, true, carries_scores);
+    if (caps_opacity) {
+      CapOpacity(first);
+    }
+    return;
+  }
+  const vec3 mean = vec3(parameters[index], parameters[n + index], parameters[2u * n + index]);
+  const vec3 log_scale = vec3(parameters[kParameterLogScaleColumn * n + index],
+                              parameters[(kParameterLogScaleColumn + 1u) * n + index],
+                              parameters[(kParameterLogScaleColumn + 2u) * n + index]);
+  float r[9];
+  QuaternionMatrix(vec4(parameters[kParameterRotationColumn * n + index],
+                        parameters[(kParameterRotationColumn + 1u) * n + index],
+                        parameters[(kParameterRotationColumn + 2u) * n + index],
+                        parameters[(kParameterRotationColumn + 3u) * n + index]),
+                   r);
+  const vec3 scale = exp(log_scale);
+  if (constants.is_structure_tick == 0u) {
+    for (uint child = 0u; child < 2u; ++child) {
+      const uint destination = first + child;
+      const uint seed = (index * 2u + child) * 2654435761u + constants.seed;
+      const vec2 a = HashNormal2(seed);
+      const vec2 b = HashNormal2(seed ^ 0x5bd1e995u);
+      const vec3 local_offset = vec3(a.x, a.y, b.x) * scale;
+      const vec3 offset = vec3(dot(vec3(r[0], r[1], r[2]), local_offset),
+                               dot(vec3(r[3], r[4], r[5]), local_offset),
+                               dot(vec3(r[6], r[7], r[8]), local_offset));
+      CopyRow(index, destination, false, false);
+      WriteGeometry(destination, mean + offset, log_scale - log(constants.split_shrink));
+    }
+    return;
+  }
+  const uvec3 factors = uvec3(((plan >> 2u) & 3u) + 1u, ((plan >> 4u) & 3u) + 1u,
+                              ((plan >> 6u) & 3u) + 1u);
+  const vec3 nf = vec3(factors);
+  const vec3 child_log_scale = log_scale - constants.scale_power * log(nf);
+  const vec3 separation = (scale / nf) * 3.4641016151377544;
+  const uint total = factors.x * factors.y * factors.z;
+  for (uint ordinal = 0u; ordinal < total; ++ordinal) {
+    const uvec3 cell = uvec3(ordinal % factors.x, (ordinal / factors.x) % factors.y,
+                             ordinal / (factors.x * factors.y));
+    const vec3 local_offset = (vec3(cell) - 0.5 * (nf - 1.0)) * separation;
+    const vec3 offset = vec3(dot(vec3(r[0], r[1], r[2]), local_offset),
+                             dot(vec3(r[3], r[4], r[5]), local_offset),
+                             dot(vec3(r[6], r[7], r[8]), local_offset));
+    const uint destination = first + ordinal;
+    CopyRow(index, destination, false, false);
+    WriteGeometry(destination, mean + offset, child_log_scale);
+    CapOpacity(destination);
+  }
+}

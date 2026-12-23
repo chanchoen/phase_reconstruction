@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#define TANGENTIAL_DISTORTION
+
+#include "bundle_adjustment/linearize_bundle_adjustment.glsl"

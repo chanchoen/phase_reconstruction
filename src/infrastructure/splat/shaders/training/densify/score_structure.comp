@@ -1,0 +1,159 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "training/densify/densify_common.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ParameterBuffer {
+  float parameters[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer MeanPixelBuffer {
+  float mean_pixels[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer SortedSlotBuffer {
+  int sorted_slots[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer FieldBuffer {
+  float field[];
+};
+layout(std430, set = 0, binding = 4) buffer DensifyBuffer {
+  float densify[];
+};
+
+layout(push_constant, std430) uniform ScoreConstants {
+  uint count;
+  int rows;
+  int cols;
+  uint field_plane;
+  float fx;
+  float fy;
+  float cx;
+  float cy;
+  float rotation[9];
+  float translation[3];
+  float min_opacity;
+  float gradient_threshold;
+  uint seed;
+}
+constants;
+
+const float kEtaSplitVote = 1.0;
+const float kEtaPruneVote = 0.1;
+const float kDilation = 0.3;
+
+vec3 FieldAt(int x, int y) {
+  const uint pixel_count = uint(constants.rows) * uint(constants.cols);
+  const uint pixel = uint(x) * uint(constants.rows) + uint(y);
+  const uint plane = constants.field_plane;
+  return vec3(field[plane * pixel_count + pixel], field[(plane + 1u) * pixel_count + pixel],
+              field[(plane + 2u) * pixel_count + pixel]);
+}
+
+vec3 SampleField(vec2 position) {
+  const vec2 texel = position - 0.5;
+  const vec2 base = floor(texel);
+  const vec2 fraction = texel - base;
+  vec3 sum = vec3(0.0);
+  for (int dy = 0; dy < 2; ++dy) {
+    for (int dx = 0; dx < 2; ++dx) {
+      const int x = int(base.x) + dx;
+      const int y = int(base.y) + dy;
+      if (x < 0 || y < 0 || x >= constants.cols || y >= constants.rows) {
+        continue;
+      }
+      const float wx = dx == 0 ? 1.0 - fraction.x : fraction.x;
+      const float wy = dy == 0 ? 1.0 - fraction.y : fraction.y;
+      sum += (wx * wy) * FieldAt(x, y);
+    }
+  }
+  return sum;
+}
+
+float PrincipalEigenvalue(vec3 tensor) {
+  const float middle = 0.5 * (tensor.x + tensor.z);
+  const float half_difference = 0.5 * (tensor.x - tensor.z);
+  return middle + sqrt(max(half_difference * half_difference + tensor.y * tensor.y, 0.0));
+}
+
+void main() {
+  const uint index = gl_GlobalInvocationID.x;
+  const uint n = constants.count;
+  if (index >= n || sorted_slots[index] < 0) {
+    return;
+  }
+  if (Sigmoid(parameters[kParameterOpacityColumn * n + index]) <= constants.min_opacity) {
+    return;
+  }
+  const vec2 view_gradient = vec2(mean_pixels[index] * 0.5 * float(constants.cols),
+                                  mean_pixels[n + index] * 0.5 * float(constants.rows));
+  if (length(view_gradient) < constants.gradient_threshold) {
+    return;
+  }
+  const vec3 mean = vec3(parameters[index], parameters[n + index], parameters[2u * n + index]);
+  vec3 camera_point;
+  for (int row = 0; row < 3; ++row) {
+    camera_point[row] = constants.rotation[row * 3] * mean.x +
+                        constants.rotation[row * 3 + 1] * mean.y +
+                        constants.rotation[row * 3 + 2] * mean.z + constants.translation[row];
+  }
+  const float z = camera_point.z;
+  if (!(z > 0.0)) {
+    return;
+  }
+  const vec2 pixel =
+      vec2(constants.fx * camera_point.x / z + constants.cx,
+           constants.fy * camera_point.y / z + constants.cy);
+  const vec3 jacobian_x =
+      vec3(constants.fx / z, 0.0, -constants.fx * camera_point.x / (z * z));
+  const vec3 jacobian_y =
+      vec3(0.0, constants.fy / z, -constants.fy * camera_point.y / (z * z));
+  vec3 screen_x;
+  vec3 screen_y;
+  for (int column = 0; column < 3; ++column) {
+    screen_x[column] = jacobian_x.x * constants.rotation[column] +
+                       jacobian_x.y * constants.rotation[3 + column] +
+                       jacobian_x.z * constants.rotation[6 + column];
+    screen_y[column] = jacobian_y.x * constants.rotation[column] +
+                       jacobian_y.y * constants.rotation[3 + column] +
+                       jacobian_y.z * constants.rotation[6 + column];
+  }
+  float r[9];
+  QuaternionMatrix(vec4(parameters[kParameterRotationColumn * n + index],
+                        parameters[(kParameterRotationColumn + 1u) * n + index],
+                        parameters[(kParameterRotationColumn + 2u) * n + index],
+                        parameters[(kParameterRotationColumn + 3u) * n + index]),
+                   r);
+  vec3 lengths;
+  float covariance_xx = kDilation;
+  float covariance_xy = 0.0;
+  float covariance_yy = kDilation;
+  for (int axis = 0; axis < 3; ++axis) {
+    const float scale = exp(parameters[(kParameterLogScaleColumn + uint(axis)) * n + index]);
+    const vec3 world_axis = vec3(r[axis], r[3 + axis], r[6 + axis]) * scale;
+    const vec2 screen_axis = vec2(dot(screen_x, world_axis), dot(screen_y, world_axis));
+    lengths[axis] = sqrt(dot(screen_axis, screen_axis) + 1e-8);
+    covariance_xx += screen_axis.x * screen_axis.x;
+    covariance_xy += screen_axis.x * screen_axis.y;
+    covariance_yy += screen_axis.y * screen_axis.y;
+  }
+  const float l11 = sqrt(max(covariance_xx, 1e-6));
+  const float l21 = covariance_xy / l11;
+  const float l22 = sqrt(max(covariance_yy - l21 * l21, 1e-6));
+  const vec2 normal = HashNormal2(index * 2654435761u + constants.seed * 40503u);
+  const vec2 sample_position = pixel + vec2(l11 * normal.x, l21 * normal.x + l22 * normal.y);
+  const float frequency =
+      sqrt(max(PrincipalEigenvalue(SampleField(sample_position)), 0.0)) + 1e-8;
+  const vec3 eta = lengths * frequency;
+  const float eta_max = max(eta.x, max(eta.y, eta.z));
+  densify[kEtaTotal * n + index] += 1.0;
+  if (eta_max > kEtaSplitVote) {
+    densify[kEtaHigh * n + index] += 1.0;
+  } else if (eta_max <= kEtaPruneVote) {
+    densify[kEtaLow * n + index] += 1.0;
+  }
+  for (uint axis = 0u; axis < 3u; ++axis) {
+    const uint element = (kEtaMax + axis) * n + index;
+    densify[element] = max(densify[element], eta[axis]);
+  }
+}

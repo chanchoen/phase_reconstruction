@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "preparation/preparation_types.glsl"
+
+#define DEVICE_COUNT_BINDING 3
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer KeyBuffer {
+  uint keys[];
+};
+layout(std430, set = 0, binding = 2) writeonly buffer HistogramBuffer {
+  uint histogram[];
+};
+
+layout(push_constant, std430) uniform RadixConstants {
+  GpuRadixParameters parameters;
+}
+constants;
+
+shared uint counts[kRadixBinCount];
+
+void main() {
+  const uint local = gl_LocalInvocationIndex;
+  const uint group = gl_WorkGroupID.x;
+  counts[local] = 0u;
+  barrier();
+  const uint count = ResolveCount(constants.parameters.count, constants.parameters.count_slot);
+  for (uint item = 0u; item < kItemsPerThread; ++item) {
+    const uint element = group * kBlockSize + item * kThreadgroupSize + local;
+    if (element < count) {
+      const uint digit = (keys[element] >> constants.parameters.shift) & (kRadixBinCount - 1u);
+      atomicAdd(counts[digit], 1u);
+    }
+  }
+  barrier();
+  histogram[local * constants.parameters.block_count + group] = counts[local];
+}

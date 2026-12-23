@@ -1,0 +1,139 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer TargetBuffer {
+  float target_planes[];
+};
+layout(std430, set = 0, binding = 1) buffer WorkBuffer {
+  float work[];
+};
+
+const uint kCopyTarget = 0u;
+const uint kBlurRows = 1u;
+const uint kBlurColumns = 2u;
+const uint kSobelTensor = 3u;
+const uint kBandEnergy = 4u;
+const uint kAccumulateLevel = 5u;
+const uint kClear = 6u;
+const uint kFinalize = 7u;
+
+layout(push_constant, std430) uniform FieldConstants {
+  uint mode;
+  int rows;
+  int cols;
+  uint source_plane;
+  uint auxiliary_plane;
+  uint destination_plane;
+  uint channels;
+  int radius;
+  float sigma;
+  float gamma;
+  float frequency_squared;
+  float min_energy;
+}
+constants;
+
+uint PixelCount() {
+  return uint(constants.rows) * uint(constants.cols);
+}
+
+float At(uint plane, int x, int y) {
+  return work[plane * PixelCount() + uint(x) * uint(constants.rows) + uint(y)];
+}
+
+void Store(uint plane, int x, int y, float value) {
+  work[plane * PixelCount() + uint(x) * uint(constants.rows) + uint(y)] = value;
+}
+
+vec3 At3(uint plane, int x, int y) {
+  return vec3(At(plane, x, y), At(plane + 1u, x, y), At(plane + 2u, x, y));
+}
+
+void Blur(int x, int y, bool along_columns) {
+  const float inverse = 1.0 / (2.0 * constants.sigma * constants.sigma);
+  vec4 sum = vec4(0.0);
+  float weight_sum = 0.0;
+  for (int offset = -constants.radius; offset <= constants.radius; ++offset) {
+    const float weight = exp(-float(offset * offset) * inverse);
+    const int sx = along_columns ? clamp(x + offset, 0, constants.cols - 1) : x;
+    const int sy = along_columns ? y : clamp(y + offset, 0, constants.rows - 1);
+    for (uint channel = 0u; channel < constants.channels; ++channel) {
+      sum[channel] += weight * At(constants.source_plane + channel, sx, sy);
+    }
+    weight_sum += weight;
+  }
+  for (uint channel = 0u; channel < constants.channels; ++channel) {
+    Store(constants.destination_plane + channel, x, y, sum[channel] / weight_sum);
+  }
+}
+
+void SobelTensor(int x, int y) {
+  const int xm = max(x - 1, 0);
+  const int xp = min(x + 1, constants.cols - 1);
+  const int ym = max(y - 1, 0);
+  const int yp = min(y + 1, constants.rows - 1);
+  const uint s = constants.source_plane;
+  const vec3 top_left = At3(s, xm, ym);
+  const vec3 top = At3(s, x, ym);
+  const vec3 top_right = At3(s, xp, ym);
+  const vec3 left = At3(s, xm, y);
+  const vec3 right = At3(s, xp, y);
+  const vec3 bottom_left = At3(s, xm, yp);
+  const vec3 bottom = At3(s, x, yp);
+  const vec3 bottom_right = At3(s, xp, yp);
+  const vec3 ix = (top_right + 2.0 * right + bottom_right) - (top_left + 2.0 * left + bottom_left);
+  const vec3 iy = (bottom_left + 2.0 * bottom + bottom_right) - (top_left + 2.0 * top + top_right);
+  const uint d = constants.destination_plane;
+  Store(d, x, y, dot(ix, ix));
+  Store(d + 1u, x, y, dot(ix, iy));
+  Store(d + 2u, x, y, dot(iy, iy));
+}
+
+void main() {
+  const int y = int(gl_GlobalInvocationID.x);
+  const int x = int(gl_GlobalInvocationID.y);
+  if (y >= constants.rows || x >= constants.cols) {
+    return;
+  }
+  const uint mode = constants.mode;
+  if (mode == kCopyTarget) {
+    const uint pixel = uint(x) * uint(constants.rows) + uint(y);
+    for (uint channel = 0u; channel < 3u; ++channel) {
+      Store(constants.destination_plane + channel, x, y,
+            target_planes[(constants.source_plane + channel) * PixelCount() + pixel]);
+    }
+  } else if (mode == kBlurRows) {
+    Blur(x, y, true);
+  } else if (mode == kBlurColumns) {
+    Blur(x, y, false);
+  } else if (mode == kSobelTensor) {
+    SobelTensor(x, y);
+  } else if (mode == kBandEnergy) {
+    const vec3 difference =
+        At3(constants.source_plane, x, y) - At3(constants.auxiliary_plane, x, y);
+    Store(constants.destination_plane, x, y, length(difference));
+  } else if (mode == kAccumulateLevel) {
+    const vec3 tensor = At3(constants.source_plane, x, y);
+    const vec3 orientation = tensor / (tensor.x + tensor.z + 1e-8);
+    const float weight = pow(max(At(constants.auxiliary_plane, x, y), 0.0), constants.gamma);
+    const uint d = constants.destination_plane;
+    for (uint channel = 0u; channel < 3u; ++channel) {
+      Store(d + channel, x, y,
+            At(d + channel, x, y) + orientation[channel] * weight * constants.frequency_squared);
+    }
+    Store(d + 3u, x, y, At(d + 3u, x, y) + weight);
+  } else if (mode == kClear) {
+    for (uint channel = 0u; channel < constants.channels; ++channel) {
+      Store(constants.destination_plane + channel, x, y, 0.0);
+    }
+  } else if (mode == kFinalize) {
+    const float denominator = At(constants.source_plane + 3u, x, y) + constants.min_energy;
+    for (uint channel = 0u; channel < 3u; ++channel) {
+      Store(constants.destination_plane + channel, x, y,
+            At(constants.source_plane + channel, x, y) / denominator);
+    }
+  }
+}

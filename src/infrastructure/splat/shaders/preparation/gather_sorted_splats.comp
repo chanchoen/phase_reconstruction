@@ -1,0 +1,77 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "preparation/preparation_types.glsl"
+
+#define DEVICE_COUNT_BINDING 12
+#include "preparation/device_counts.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x_id = 0) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SortedValueBuffer {
+  uint sorted_values[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer ProjectedBuffer {
+  GpuSplat projected[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer DepthBuffer {
+  float depths[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer CompensationBuffer {
+  float compensations[];
+};
+layout(std430, set = 0, binding = 5) writeonly buffer SortedSplatBuffer {
+  GpuSplat sorted_splats[];
+};
+layout(std430, set = 0, binding = 6) writeonly buffer SortedDepthBuffer {
+  float sorted_depths[];
+};
+layout(std430, set = 0, binding = 7) writeonly buffer SortedIndexBuffer {
+  int sorted_indices[];
+};
+layout(std430, set = 0, binding = 8) writeonly buffer SortedCompensationBuffer {
+  float sorted_compensations[];
+};
+layout(std430, set = 0, binding = 9) writeonly buffer SortedTileCountBuffer {
+  uint sorted_tile_counts[];
+};
+layout(std430, set = 0, binding = 10) readonly buffer TileCountBuffer {
+  uint tile_counts[];
+};
+
+layout(std430, set = 0, binding = 11) readonly buffer DrawnPageBuffer {
+  uint drawn_pages[];
+};
+
+layout(push_constant, std430) uniform GatherConstants {
+  uint splat_count;
+  uint page_capacity;
+}
+constants;
+
+uint RowOf(uint index) {
+  if (constants.page_capacity == 0u) {
+    return index;
+  }
+  return drawn_pages[index / constants.page_capacity] * constants.page_capacity +
+         index % constants.page_capacity;
+}
+
+void main() {
+  const uint slot = gl_GlobalInvocationID.x;
+  if (slot >= constants.splat_count) {
+    return;
+  }
+  if (slot >= ResolveCount(constants.splat_count, kVisibleCountSlot)) {
+    sorted_tile_counts[slot] = 0u;
+    return;
+  }
+  const uint index = sorted_values[slot];
+  const GpuSplat splat = projected[index];
+  sorted_splats[slot] = splat;
+  sorted_depths[slot] = depths[index];
+  sorted_indices[slot] = int(RowOf(index));
+  sorted_compensations[slot] = compensations[index];
+  sorted_tile_counts[slot] = tile_counts[index];
+}

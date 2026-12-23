@@ -1,0 +1,34 @@
+[project]
+name = "phase-reconstruction-scripts"
+version = "0.1.0"
+description = "Scripts of phase_reconstruction: Depth Anything 3 Small ONNX packaging (run with uv run)."
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+# Depth Anything 3 Small -> ONNX (python/tools/export_depth_anything_onnx.py). The export imports
+# the model code of a pinned source checkout, not the official package (its metadata pins another
+# torch and asks for xformers, open3d and gradio).
+export = [
+  # torch 2.8 is the last line whose torch.onnx.export defaults to the TorchScript exporter the
+  # export is written for (opset 17, dynamic_axes); later lines default to dynamo.
+  "torch==2.8.0",
+  "torchvision==0.23.0",
+  "einops",
+  "huggingface_hub",
+  "tqdm",
+  # onnx 1.17 writes IR version 10, which ONNX Runtime 1.28 (cmake/external/fetch_content/onnxruntime.cmake) loads.
+  "onnx==1.17.0",
+  # The runtime version the C++ code links, so the export's check inference runs what phase_reconstruction
+  # runs: the Windows ML build (CPU + DirectML) on Windows, the CoreML build on macOS, the CPU
+  # build on Linux. All install the `onnxruntime` module.
+  "onnxruntime==1.28.0; sys_platform != 'win32'",
+  "onnxruntime-windowsml==1.28.3.202610130701; sys_platform == 'win32'",
+  "onnxconverter-common>=1.14",
+  "omegaconf>=2.3",
+  "addict>=2.4",
+  "safetensors>=0.4",
+]
+
+[tool.uv]
+package = false

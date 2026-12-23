@@ -1,0 +1,49 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+#include "preparation/workgroup_exclusive_sum.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ValueBuffer {
+  uint values[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer BlockOffsetBuffer {
+  uint block_offsets[];
+};
+layout(std430, set = 0, binding = 3) writeonly buffer OutBuffer {
+  uint out_values[];
+};
+
+layout(push_constant, std430) uniform ScanConstants {
+  GpuScanParameters parameters;
+}
+constants;
+
+void main() {
+  bool is_subgroup_major = false;
+  const uint position = WorkgroupScanPosition(is_subgroup_major);
+  const uint group = gl_WorkGroupID.x;
+  const uint first = group * kBlockSize + position * kItemsPerThread;
+  uint items[kItemsPerThread];
+  uint sum = 0u;
+  for (uint item = 0u; item < kItemsPerThread; ++item) {
+    const uint element = first + item;
+    items[item] = element < constants.parameters.count ? values[element] : 0u;
+    sum += items[item];
+  }
+  uint total = 0u;
+  uint running = WorkgroupExclusiveSum(sum, position, is_subgroup_major, total);
+  if (constants.parameters.has_block_offsets != 0u) {
+    running += block_offsets[group];
+  }
+  for (uint item = 0u; item < kItemsPerThread; ++item) {
+    const uint element = first + item;
+    if (element < constants.parameters.count) {
+      out_values[element] = running;
+    }
+    running += items[item];
+  }
+}

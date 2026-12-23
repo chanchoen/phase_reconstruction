@@ -1,0 +1,6 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+#include "global_positioning/global_positioning_observation.glsl"
+
+#include "common/calculate_point_blocks.glsl"

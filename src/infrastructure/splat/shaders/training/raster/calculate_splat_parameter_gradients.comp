@@ -1,0 +1,898 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+const uint kThreadgroupSize = 256u;
+const uint kColorGradientColumn = 11u;
+const uint kViewDirectionColumn = 14u;
+const uint kCompactGradientColumns = 17u;
+
+#include "common/sh_basis.glsl"
+
+#include "common/gpu_splat.glsl"
+#include "training/raster/splat_parameter_gradient_parameters.glsl"
+#include "training/raster/splat_screen_gradient.glsl"
+
+#include "common/correctly_rounded.glsl"
+#include "training/densify/densify_columns.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ParameterBuffer {
+  float parameters[];
+};
+layout(std430, set = 0, binding = 1) readonly buffer SplatBuffer {
+  GpuSplat splats[];
+};
+layout(std430, set = 0, binding = 2) readonly buffer SortedSlotBuffer {
+  int sorted_slots[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer CompensationBuffer {
+  float compensations[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer ScreenGradientBuffer {
+  GpuSplatScreenGradient screen_gradients[];
+};
+layout(std430, set = 0, binding = 5) readonly buffer SmoothingBuffer {
+  float smoothing[];
+};
+layout(std430, set = 0, binding = 6) writeonly buffer GradientBuffer {
+  float gradients[];
+};
+layout(std430, set = 0, binding = 7) writeonly buffer MeanPixelBuffer {
+  float mean_pixels[];
+};
+layout(std430, set = 0, binding = 8) writeonly buffer PoseSumBuffer {
+  float pose_sums[];
+};
+
+layout(push_constant, std430) uniform ParameterGradientConstants {
+  layout(offset = 0) SplatParameterGradientParameters p;
+}
+constants;
+
+shared float pose_partials[6 * kThreadgroupSize];
+
+float Dot3(vec3 a, vec3 b) {
+  precise float result = a.x * b.x + a.y * b.y + a.z * b.z;
+  return result;
+}
+
+float Dot4(vec4 a, vec4 b) {
+  precise float result = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+  return result;
+}
+
+vec3 Cross(vec3 a, vec3 b) {
+  precise vec3 result =
+      vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+  return result;
+}
+
+struct ClampedSlope {
+  float slope;
+  bool is_clamped;
+};
+
+ClampedSlope ClampSlope(float slope, float principal_point, float focal_length, int image_extent,
+                        float frustum_margin) {
+  const float extent = float(image_extent);
+  precise float tan_half_fov = DivideRn(0.5 * extent, focal_length);
+  precise float slack = (frustum_margin - 1.0) * tan_half_fov;
+  precise float limit_negative = -(DivideRn(principal_point, focal_length) + slack);
+  precise float limit_positive = DivideRn(extent - principal_point, focal_length) + slack;
+  ClampedSlope clamped;
+  clamped.slope = min(max(slope, limit_negative), limit_positive);
+  clamped.is_clamped = slope < limit_negative || slope > limit_positive;
+  return clamped;
+}
+
+mat3 RotationOf(vec4 q_wxyz) {
+  const float squared_norm = Dot4(q_wxyz, q_wxyz);
+  if (!(squared_norm > 1e-20) || isinf(squared_norm)) {
+    return mat3(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
+  }
+  precise vec4 unit = DivideRn(q_wxyz, SqrtRn(squared_norm));
+  const float w = unit.x;
+  const float x = unit.y;
+  const float y = unit.z;
+  const float z = unit.w;
+  precise mat3 rotation =
+      mat3(vec3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + w * z), 2.0 * (x * z - w * y)),
+           vec3(2.0 * (x * y - w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + w * x)),
+           vec3(2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)));
+  return rotation;
+}
+
+vec4 QuaternionGradient(vec4 quaternion, mat3 g) {
+  const float squared_norm = Dot4(quaternion, quaternion);
+  if (!(squared_norm > 1e-20) || isinf(squared_norm)) {
+    return vec4(0.0);
+  }
+  precise float norm = SqrtRn(squared_norm);
+  precise vec4 unit = DivideRn(quaternion, norm);
+  const float w = unit.x;
+  const float x = unit.y;
+  const float y = unit.z;
+  const float z = unit.w;
+  const float g00 = g[0][0];
+  const float g01 = g[1][0];
+  const float g02 = g[2][0];
+  const float g10 = g[0][1];
+  const float g11 = g[1][1];
+  const float g12 = g[2][1];
+  const float g20 = g[0][2];
+  const float g21 = g[1][2];
+  const float g22 = g[2][2];
+  precise vec4 unit_gradient = vec4(
+      2.0 * (-g01 * z + g02 * y + g10 * z - g12 * x - g20 * y + g21 * x),
+      2.0 * (g01 * y + g02 * z + g10 * y - 2.0 * g11 * x - g12 * w + g20 * z + g21 * w -
+             2.0 * g22 * x),
+      2.0 * (-2.0 * g00 * y + g01 * x + g02 * w + g10 * x + g12 * z - g20 * w + g21 * z -
+             2.0 * g22 * y),
+      2.0 * (-2.0 * g00 * z - g01 * w + g02 * x + g10 * w - 2.0 * g11 * z + g12 * y + g20 * x +
+             g21 * y));
+  const float projection = Dot4(unit, unit_gradient);
+  precise vec4 result = DivideRn(unit_gradient - unit * projection, norm);
+  return result;
+}
+
+void ShBasis(vec3 d, int degree, out float basis[16], out vec3 gradient[16]) {
+  for (int index = 0; index < 16; ++index) {
+    basis[index] = 0.0;
+    gradient[index] = vec3(0.0);
+  }
+  basis[0] = kBand0;
+  if (degree < 1) {
+    return;
+  }
+  const float x = d.x;
+  const float y = d.y;
+  const float z = d.z;
+  precise float b1 = -kBand1 * y;
+  precise float b2 = kBand1 * z;
+  precise float b3 = -kBand1 * x;
+  basis[1] = b1;
+  basis[2] = b2;
+  basis[3] = b3;
+  gradient[1] = vec3(0.0, -kBand1, 0.0);
+  gradient[2] = vec3(0.0, 0.0, kBand1);
+  gradient[3] = vec3(-kBand1, 0.0, 0.0);
+  if (degree < 2) {
+    return;
+  }
+  precise float xx = x * x;
+  precise float yy = y * y;
+  precise float zz = z * z;
+  precise float b4 = kBand2[0] * x * y;
+  precise float b5 = kBand2[1] * y * z;
+  precise float b6 = kBand2[2] * (2.0 * zz - xx - yy);
+  precise float b7 = kBand2[3] * x * z;
+  precise float b8 = kBand2[4] * (xx - yy);
+  basis[4] = b4;
+  basis[5] = b5;
+  basis[6] = b6;
+  basis[7] = b7;
+  basis[8] = b8;
+  precise vec3 g4 = kBand2[0] * vec3(y, x, 0.0);
+  precise vec3 g5 = kBand2[1] * vec3(0.0, z, y);
+  precise vec3 g6 = kBand2[2] * vec3(-2.0 * x, -2.0 * y, 4.0 * z);
+  precise vec3 g7 = kBand2[3] * vec3(z, 0.0, x);
+  precise vec3 g8 = kBand2[4] * vec3(2.0 * x, -2.0 * y, 0.0);
+  gradient[4] = g4;
+  gradient[5] = g5;
+  gradient[6] = g6;
+  gradient[7] = g7;
+  gradient[8] = g8;
+  if (degree < 3) {
+    return;
+  }
+  precise float b9 = kBand3[0] * y * (3.0 * xx - yy);
+  precise float b10 = kBand3[1] * x * y * z;
+  precise float b11 = kBand3[2] * y * (4.0 * zz - xx - yy);
+  precise float b12 = kBand3[3] * z * (2.0 * zz - 3.0 * xx - 3.0 * yy);
+  precise float b13 = kBand3[4] * x * (4.0 * zz - xx - yy);
+  precise float b14 = kBand3[5] * z * (xx - yy);
+  precise float b15 = kBand3[6] * x * (xx - 3.0 * yy);
+  basis[9] = b9;
+  basis[10] = b10;
+  basis[11] = b11;
+  basis[12] = b12;
+  basis[13] = b13;
+  basis[14] = b14;
+  basis[15] = b15;
+  precise vec3 g9 = kBand3[0] * vec3(6.0 * x * y, 3.0 * xx - 3.0 * yy, 0.0);
+  precise vec3 g10 = kBand3[1] * vec3(y * z, x * z, x * y);
+  precise vec3 g11 = kBand3[2] * vec3(-2.0 * x * y, 4.0 * zz - xx - 3.0 * yy, 8.0 * y * z);
+  precise vec3 g12 = kBand3[3] * vec3(-6.0 * x * z, -6.0 * y * z, 6.0 * zz - 3.0 * xx - 3.0 * yy);
+  precise vec3 g13 = kBand3[4] * vec3(4.0 * zz - 3.0 * xx - yy, -2.0 * x * y, 8.0 * x * z);
+  precise vec3 g14 = kBand3[5] * vec3(2.0 * x * z, -2.0 * y * z, xx - yy);
+  precise vec3 g15 = kBand3[6] * vec3(3.0 * xx - 3.0 * yy, -6.0 * x * y, 0.0);
+  gradient[9] = g9;
+  gradient[10] = g10;
+  gradient[11] = g11;
+  gradient[12] = g12;
+  gradient[13] = g13;
+  gradient[14] = g14;
+  gradient[15] = g15;
+}
+
+struct GaussianParameters {
+  vec3 mean_world;
+  vec3 trained_scale;
+  vec3 scale;
+  float smoothing_variance;
+  float smoothing_compensation;
+  vec4 quaternion;
+  float logit_opacity;
+};
+
+struct CovarianceProjection {
+  mat3 rotation;
+  mat3 rotation_scale;
+  mat3 covariance_world;
+  mat3 world_to_camera;
+  vec3 point_camera;
+  ClampedSlope slope_x;
+  ClampedSlope slope_y;
+  float jacobian[2][3];
+  float jacobian_world[2][3];
+  float covariance_pixel[2][2];
+};
+
+struct ViewDirection {
+  vec3 direction;
+  float norm;
+  bool has_direction;
+};
+
+GaussianParameters ReadGaussianParameters(uint index, uint n,
+                                          SplatParameterGradientParameters p) {
+  GaussianParameters gaussian;
+  gaussian.mean_world =
+      vec3(parameters[index], parameters[n + index], parameters[2u * n + index]);
+  precise vec3 scale = vec3(exp(parameters[3u * n + index]), exp(parameters[4u * n + index]),
+                            exp(parameters[5u * n + index]));
+  gaussian.trained_scale = scale;
+  const float variance = p.has_smoothing != 0 ? smoothing[kSmoothingVariance * n + index] : 0.0;
+  precise float compensation = 1.0;
+  if (variance > 0.0) {
+    for (int axis = 0; axis < 3; ++axis) {
+      precise float filtered = SqrtRn(scale[axis] * scale[axis] + variance);
+      compensation *= DivideRn(scale[axis], filtered);
+      scale[axis] = filtered;
+    }
+  }
+  gaussian.scale = scale;
+  gaussian.smoothing_variance = variance;
+  gaussian.smoothing_compensation = compensation;
+  gaussian.quaternion = vec4(parameters[6u * n + index], parameters[7u * n + index],
+                             parameters[8u * n + index], parameters[9u * n + index]);
+  gaussian.logit_opacity = parameters[10u * n + index];
+  return gaussian;
+}
+
+mat3 MultiplyMatrices(mat3 left, mat3 right) {
+  precise mat3 product;
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      product[col][row] = left[0][row] * right[col][0] + left[1][row] * right[col][1] +
+                          left[2][row] * right[col][2];
+    }
+  }
+  return product;
+}
+
+mat3 MultiplyByTransposed(mat3 left, mat3 right) {
+  precise mat3 product;
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      product[col][row] = left[0][row] * right[0][col] + left[1][row] * right[1][col] +
+                          left[2][row] * right[2][col];
+    }
+  }
+  return product;
+}
+
+vec3 Multiply(mat3 matrix, vec3 vector) {
+  precise vec3 product;
+  for (int row = 0; row < 3; ++row) {
+    product[row] = matrix[0][row] * vector.x + matrix[1][row] * vector.y +
+                   matrix[2][row] * vector.z;
+  }
+  return product;
+}
+
+vec3 MultiplyTransposed(mat3 matrix, vec3 vector) {
+  precise vec3 product;
+  for (int row = 0; row < 3; ++row) {
+    product[row] = matrix[row][0] * vector.x + matrix[row][1] * vector.y +
+                   matrix[row][2] * vector.z;
+  }
+  return product;
+}
+
+mat3 CalculateRotationScale(mat3 rotation, vec3 scale) {
+  precise mat3 rotation_scale;
+  for (int col = 0; col < 3; ++col) {
+    rotation_scale[col] = rotation[col] * scale[col];
+  }
+  return rotation_scale;
+}
+
+mat3 CalculateWorldCovariance(mat3 rotation_scale) {
+  precise mat3 covariance_world;
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      covariance_world[col][row] = rotation_scale[0][row] * rotation_scale[0][col] +
+                                   rotation_scale[1][row] * rotation_scale[1][col] +
+                                   rotation_scale[2][row] * rotation_scale[2][col];
+    }
+  }
+  return covariance_world;
+}
+
+mat3 WorldToCameraOf(SplatParameterGradientParameters p) {
+  mat3 world_to_camera;
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      world_to_camera[col][row] = p.rotation[3 * row + col];
+    }
+  }
+  return world_to_camera;
+}
+
+vec3 TransformToCamera(mat3 world_to_camera, vec3 mean_world,
+                       SplatParameterGradientParameters p) {
+  precise vec3 point_camera;
+  for (int row = 0; row < 3; ++row) {
+    point_camera[row] = world_to_camera[0][row] * mean_world.x +
+                        world_to_camera[1][row] * mean_world.y +
+                        world_to_camera[2][row] * mean_world.z + p.translation[row];
+  }
+  return point_camera;
+}
+
+void CalculateJacobian(vec3 point_camera, SplatParameterGradientParameters p,
+                       out ClampedSlope slope_x, out ClampedSlope slope_y,
+                       out float jacobian[2][3]) {
+  const float depth = point_camera.z;
+  precise float slope_x_raw = DivideRn(point_camera.x, depth);
+  precise float slope_y_raw = DivideRn(point_camera.y, depth);
+  slope_x = ClampSlope(slope_x_raw, p.cx, p.fx, p.image_width, p.frustum_margin);
+  slope_y = ClampSlope(slope_y_raw, p.cy, p.fy, p.image_height, p.frustum_margin);
+  precise float jacobian_02 = DivideRn(-p.fx * slope_x.slope, depth);
+  precise float jacobian_12 = DivideRn(-p.fy * slope_y.slope, depth);
+  precise float jacobian_00 = DivideRn(p.fx, depth);
+  precise float jacobian_11 = DivideRn(p.fy, depth);
+  jacobian = float[2][3](float[3](jacobian_00, 0.0, jacobian_02),
+                         float[3](0.0, jacobian_11, jacobian_12));
+}
+
+void CalculateWorldJacobian(float jacobian[2][3], mat3 world_to_camera,
+                            out float jacobian_world[2][3]) {
+  precise float world[2][3];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      world[row][col] = jacobian[row][0] * world_to_camera[col][0] +
+                        jacobian[row][1] * world_to_camera[col][1] +
+                        jacobian[row][2] * world_to_camera[col][2];
+    }
+  }
+  jacobian_world = world;
+}
+
+void CalculatePixelCovariance(float jacobian_world[2][3], mat3 covariance_world,
+                              out float covariance_pixel[2][2]) {
+  precise float jacobian_covariance[2][3];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      jacobian_covariance[row][col] = jacobian_world[row][0] * covariance_world[col][0] +
+                                      jacobian_world[row][1] * covariance_world[col][1] +
+                                      jacobian_world[row][2] * covariance_world[col][2];
+    }
+  }
+  precise float covariance_raw[2][2];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      covariance_raw[row][col] = jacobian_covariance[row][0] * jacobian_world[col][0] +
+                                 jacobian_covariance[row][1] * jacobian_world[col][1] +
+                                 jacobian_covariance[row][2] * jacobian_world[col][2];
+    }
+  }
+  precise float symmetric[2][2];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      symmetric[row][col] = 0.5 * (covariance_raw[row][col] + covariance_raw[col][row]);
+    }
+  }
+  covariance_pixel = symmetric;
+}
+
+CovarianceProjection ProjectCovariance(GaussianParameters gaussian,
+                                       SplatParameterGradientParameters p) {
+  CovarianceProjection projection;
+  projection.rotation = RotationOf(gaussian.quaternion);
+  projection.rotation_scale = CalculateRotationScale(projection.rotation, gaussian.scale);
+  projection.covariance_world = CalculateWorldCovariance(projection.rotation_scale);
+  projection.world_to_camera = WorldToCameraOf(p);
+  projection.point_camera =
+      TransformToCamera(projection.world_to_camera, gaussian.mean_world, p);
+  CalculateJacobian(projection.point_camera, p, projection.slope_x, projection.slope_y,
+                    projection.jacobian);
+  CalculateWorldJacobian(projection.jacobian, projection.world_to_camera,
+                         projection.jacobian_world);
+  CalculatePixelCovariance(projection.jacobian_world, projection.covariance_world,
+                           projection.covariance_pixel);
+  return projection;
+}
+
+float ActivateOpacity(float logit_opacity) {
+  precise float activated_opacity = DivideRn(1.0, 1.0 + exp(-logit_opacity));
+  return activated_opacity;
+}
+
+void CalculateConicGradient(GpuSplat splat, GpuSplatScreenGradient screen,
+                            out float covariance_pixel_gradient[2][2]) {
+  const float conic[2][2] =
+      float[2][2](float[2](splat.conic_a, splat.conic_b), float[2](splat.conic_b, splat.conic_c));
+  precise float half_conic_b_gradient = 0.5 * screen.conic_b;
+  const float conic_gradient[2][2] =
+      float[2][2](float[2](screen.conic_a, half_conic_b_gradient),
+                  float[2](half_conic_b_gradient, screen.conic_c));
+  precise float conic_product[2][2];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      conic_product[row][col] =
+          conic[row][0] * conic_gradient[0][col] + conic[row][1] * conic_gradient[1][col];
+    }
+  }
+  precise float gradient[2][2];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      gradient[row][col] =
+          -(conic_product[row][0] * conic[0][col] + conic_product[row][1] * conic[1][col]);
+    }
+  }
+  covariance_pixel_gradient = gradient;
+}
+
+void AddCompensationGradient(float covariance_pixel[2][2], float compensation_gradient,
+                             SplatParameterGradientParameters p,
+                             inout float covariance_pixel_gradient[2][2]) {
+  precise float dilated_00 = covariance_pixel[0][0] + p.dilation;
+  precise float dilated_11 = covariance_pixel[1][1] + p.dilation;
+  const float dilated[2][2] = float[2][2](float[2](dilated_00, covariance_pixel[0][1]),
+                                          float[2](covariance_pixel[1][0], dilated_11));
+  precise float determinant_raw = covariance_pixel[0][0] * covariance_pixel[1][1] -
+                                  covariance_pixel[0][1] * covariance_pixel[1][0];
+  precise float determinant_dilated =
+      dilated[0][0] * dilated[1][1] - dilated[0][1] * dilated[1][0];
+  if (!(determinant_raw > 0.0 && determinant_dilated > 0.0)) {
+    return;
+  }
+  precise float compensation = SqrtRn(DivideRn(determinant_raw, determinant_dilated));
+  const float raw_cofactor[2][2] =
+      float[2][2](float[2](covariance_pixel[1][1], -covariance_pixel[1][0]),
+                  float[2](-covariance_pixel[0][1], covariance_pixel[0][0]));
+  const float dilated_cofactor[2][2] = float[2][2](float[2](dilated[1][1], -dilated[1][0]),
+                                                   float[2](-dilated[0][1], dilated[0][0]));
+  precise float ratio = DivideRn(determinant_raw, determinant_dilated * determinant_dilated);
+  precise float factor = DivideRn(compensation_gradient * 0.5, compensation);
+  precise float gradient[2][2] = covariance_pixel_gradient;
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      precise float ratio_gradient =
+          DivideRn(raw_cofactor[row][col], determinant_dilated) - ratio * dilated_cofactor[row][col];
+      gradient[row][col] += factor * ratio_gradient;
+    }
+  }
+  covariance_pixel_gradient = gradient;
+}
+
+void CalculateSymmetricPixelGradient(GpuSplat splat, GpuSplatScreenGradient screen,
+                                     CovarianceProjection projection, float opacity_factor,
+                                     SplatParameterGradientParameters p,
+                                     out float symmetric_gradient[2][2]) {
+  float covariance_pixel_gradient[2][2];
+  CalculateConicGradient(splat, screen, covariance_pixel_gradient);
+  precise float compensation_gradient = screen.opacity * opacity_factor;
+  AddCompensationGradient(projection.covariance_pixel, compensation_gradient, p,
+                          covariance_pixel_gradient);
+  precise float symmetric[2][2];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      symmetric[row][col] =
+          0.5 * (covariance_pixel_gradient[row][col] + covariance_pixel_gradient[col][row]);
+    }
+  }
+  symmetric_gradient = symmetric;
+}
+
+void CalculateGradientJacobian(float symmetric_gradient[2][2], float jacobian_world[2][3],
+                               out float gradient_jacobian[2][3]) {
+  precise float gradient[2][3];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      gradient[row][col] = symmetric_gradient[row][0] * jacobian_world[0][col] +
+                           symmetric_gradient[row][1] * jacobian_world[1][col];
+    }
+  }
+  gradient_jacobian = gradient;
+}
+
+mat3 CalculateCovarianceWorldGradient(float jacobian_world[2][3],
+                                      float gradient_jacobian[2][3]) {
+  precise mat3 covariance_world_gradient;
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      covariance_world_gradient[col][row] = jacobian_world[0][row] * gradient_jacobian[0][col] +
+                                            jacobian_world[1][row] * gradient_jacobian[1][col];
+    }
+  }
+  return covariance_world_gradient;
+}
+
+void CalculateJacobianGradient(float gradient_jacobian[2][3], mat3 covariance_world,
+                               mat3 world_to_camera, out float jacobian_gradient[2][3]) {
+  precise float jacobian_world_gradient[2][3];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      jacobian_world_gradient[row][col] =
+          2.0 * (gradient_jacobian[row][0] * covariance_world[col][0] +
+                 gradient_jacobian[row][1] * covariance_world[col][1] +
+                 gradient_jacobian[row][2] * covariance_world[col][2]);
+    }
+  }
+  precise float gradient[2][3];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      gradient[row][col] = jacobian_world_gradient[row][0] * world_to_camera[0][col] +
+                           jacobian_world_gradient[row][1] * world_to_camera[1][col] +
+                           jacobian_world_gradient[row][2] * world_to_camera[2][col];
+    }
+  }
+  jacobian_gradient = gradient;
+}
+
+void ChainPixelCovarianceGradient(float symmetric_gradient[2][2],
+                                  CovarianceProjection projection,
+                                  out mat3 covariance_world_gradient,
+                                  out float jacobian_gradient[2][3]) {
+  float gradient_jacobian[2][3];
+  CalculateGradientJacobian(symmetric_gradient, projection.jacobian_world, gradient_jacobian);
+  covariance_world_gradient =
+      CalculateCovarianceWorldGradient(projection.jacobian_world, gradient_jacobian);
+  CalculateJacobianGradient(gradient_jacobian, projection.covariance_world,
+                            projection.world_to_camera, jacobian_gradient);
+}
+
+vec3 CalculateJacobianPositionGradient(CovarianceProjection projection,
+                                       float jacobian_gradient[2][3], float inverse_depth,
+                                       SplatParameterGradientParameters p) {
+  const vec3 point_camera = projection.point_camera;
+  precise float inverse_depth_squared = inverse_depth * inverse_depth;
+  precise vec3 jacobian_position = vec3(0.0);
+  jacobian_position.z -= (jacobian_gradient[0][0] * p.fx + jacobian_gradient[1][1] * p.fy) *
+                         inverse_depth_squared;
+  if (projection.slope_x.is_clamped) {
+    jacobian_position.z +=
+        jacobian_gradient[0][2] * p.fx * projection.slope_x.slope * inverse_depth_squared;
+  } else {
+    jacobian_position.x -= jacobian_gradient[0][2] * p.fx * inverse_depth_squared;
+    jacobian_position.z += jacobian_gradient[0][2] * 2.0 * p.fx * point_camera.x *
+                           inverse_depth_squared * inverse_depth;
+  }
+  if (projection.slope_y.is_clamped) {
+    jacobian_position.z +=
+        jacobian_gradient[1][2] * p.fy * projection.slope_y.slope * inverse_depth_squared;
+  } else {
+    jacobian_position.y -= jacobian_gradient[1][2] * p.fy * inverse_depth_squared;
+    jacobian_position.z += jacobian_gradient[1][2] * 2.0 * p.fy * point_camera.y *
+                           inverse_depth_squared * inverse_depth;
+  }
+  return jacobian_position;
+}
+
+vec3 CalculatePointCameraGradient(GpuSplatScreenGradient screen,
+                                  CovarianceProjection projection,
+                                  float jacobian_gradient[2][3],
+                                  SplatParameterGradientParameters p) {
+  const vec3 point_camera = projection.point_camera;
+  const float depth = point_camera.z;
+  precise float inverse_depth = DivideRn(1.0, depth);
+  precise vec3 point_camera_gradient = vec3(
+      screen.mean_x * p.fx * inverse_depth, screen.mean_y * p.fy * inverse_depth,
+      -(screen.mean_x * p.fx * point_camera.x + screen.mean_y * p.fy * point_camera.y) *
+          inverse_depth * inverse_depth);
+  precise vec3 jacobian_position =
+      CalculateJacobianPositionGradient(projection, jacobian_gradient, inverse_depth, p);
+  point_camera_gradient += jacobian_position;
+  return point_camera_gradient;
+}
+
+ViewDirection CalculateViewDirection(vec3 mean_world, SplatParameterGradientParameters p) {
+  const vec3 camera_center = vec3(p.camera_center[0], p.camera_center[1], p.camera_center[2]);
+  precise vec3 view = mean_world - camera_center;
+  precise float direction_norm = SqrtRn(Dot3(view, view));
+  const bool has_direction = direction_norm > 0.0;
+  precise vec3 direction_value = DivideRn(view, direction_norm);
+  ViewDirection direction;
+  direction.direction = has_direction ? direction_value : vec3(0.0);
+  direction.norm = direction_norm;
+  direction.has_direction = has_direction;
+  return direction;
+}
+
+vec3 CalculateRawColor(float basis[16], int basis_count, uint sh_base, uint n) {
+  precise vec3 raw_color = vec3(0.5);
+  for (int basis_index = 0; basis_index < basis_count; ++basis_index) {
+    for (int channel = 0; channel < 3; ++channel) {
+      raw_color[channel] +=
+          basis[basis_index] * parameters[sh_base + uint(3 * basis_index + channel) * n];
+    }
+  }
+  return raw_color;
+}
+
+vec3 CalculateRawColorGradient(vec3 raw_color, GpuSplatScreenGradient screen) {
+  const vec3 color_gradient = vec3(screen.color_red, screen.color_green, screen.color_blue);
+  vec3 raw_color_gradient = vec3(0.0);
+  for (int channel = 0; channel < 3; ++channel) {
+    if (raw_color[channel] > 0.0) {
+      raw_color_gradient[channel] = color_gradient[channel];
+    }
+  }
+  return raw_color_gradient;
+}
+
+void WriteColorGradient(vec3 raw_color_gradient, vec3 direction, uint index, uint n) {
+  for (uint axis = 0u; axis < 3u; ++axis) {
+    gradients[(kColorGradientColumn + axis) * n + index] = raw_color_gradient[axis];
+    gradients[(kViewDirectionColumn + axis) * n + index] = direction[axis];
+  }
+}
+
+vec3 CalculateUnitDirectionGradient(vec3 basis_gradient[16], int basis_count,
+                                    vec3 raw_color_gradient, uint sh_base, uint n) {
+  precise vec3 unit_direction_gradient = vec3(0.0);
+  for (int basis_index = 0; basis_index < basis_count; ++basis_index) {
+    precise float basis_weight = 0.0;
+    for (int channel = 0; channel < 3; ++channel) {
+      const uint element = sh_base + uint(3 * basis_index + channel) * n;
+      basis_weight += parameters[element] * raw_color_gradient[channel];
+    }
+    unit_direction_gradient += basis_weight * basis_gradient[basis_index];
+  }
+  return unit_direction_gradient;
+}
+
+vec3 CalculateViewDirectionGradient(ViewDirection view, vec3 unit_direction_gradient) {
+  precise vec3 view_direction_gradient = vec3(0.0);
+  if (view.has_direction) {
+    const float projection = Dot3(view.direction, unit_direction_gradient);
+    view_direction_gradient =
+        DivideRn(unit_direction_gradient - view.direction * projection, view.norm);
+  }
+  return view_direction_gradient;
+}
+
+vec3 ChainColor(uint index, uint n, vec3 mean_world, GpuSplatScreenGradient screen,
+                SplatParameterGradientParameters p) {
+  const ViewDirection view = CalculateViewDirection(mean_world, p);
+  float basis[16];
+  vec3 basis_gradient[16];
+  ShBasis(view.direction, p.sh_degree, basis, basis_gradient);
+  const int basis_count = (p.sh_degree + 1) * (p.sh_degree + 1);
+  const uint sh_base = 11u * n + index;
+  precise vec3 raw_color = CalculateRawColor(basis, basis_count, sh_base, n);
+  const vec3 raw_color_gradient = CalculateRawColorGradient(raw_color, screen);
+  WriteColorGradient(raw_color_gradient, view.direction, index, n);
+  precise vec3 unit_direction_gradient =
+      CalculateUnitDirectionGradient(basis_gradient, basis_count, raw_color_gradient, sh_base, n);
+  precise vec3 view_direction_gradient =
+      CalculateViewDirectionGradient(view, unit_direction_gradient);
+  return view_direction_gradient;
+}
+
+vec3 CalculatePositionGradient(mat3 world_to_camera, vec3 point_camera_gradient,
+                               vec3 view_direction_gradient) {
+  precise vec3 position_gradient = MultiplyTransposed(world_to_camera, point_camera_gradient);
+  position_gradient += view_direction_gradient;
+  return position_gradient;
+}
+
+mat3 CalculateCameraCovariance(mat3 world_to_camera, mat3 covariance_world) {
+  precise mat3 covariance_camera_left = MultiplyMatrices(world_to_camera, covariance_world);
+  precise mat3 covariance_camera = MultiplyByTransposed(covariance_camera_left, world_to_camera);
+  return covariance_camera;
+}
+
+mat3 CalculateCameraCovarianceGradient(float symmetric_gradient[2][2], float jacobian[2][3]) {
+  precise float jacobian_symmetric[2][3];
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      jacobian_symmetric[row][col] = symmetric_gradient[row][0] * jacobian[0][col] +
+                                     symmetric_gradient[row][1] * jacobian[1][col];
+    }
+  }
+  precise mat3 covariance_camera_gradient;
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      covariance_camera_gradient[col][row] = jacobian[0][row] * jacobian_symmetric[0][col] +
+                                             jacobian[1][row] * jacobian_symmetric[1][col];
+    }
+  }
+  return covariance_camera_gradient;
+}
+
+void CalculatePoseGradient(CovarianceProjection projection, float symmetric_gradient[2][2],
+                           vec3 point_camera_gradient, vec3 view_direction_gradient,
+                           out float pose[6]) {
+  precise mat3 covariance_camera =
+      CalculateCameraCovariance(projection.world_to_camera, projection.covariance_world);
+  precise mat3 covariance_camera_gradient =
+      CalculateCameraCovarianceGradient(symmetric_gradient, projection.jacobian);
+  precise mat3 covariance_product =
+      MultiplyMatrices(covariance_camera, covariance_camera_gradient);
+  precise vec3 world_view_gradient = Multiply(projection.world_to_camera, view_direction_gradient);
+  precise vec3 translation_pose = point_camera_gradient + world_view_gradient;
+  const vec3 moment = Cross(projection.point_camera, point_camera_gradient);
+  precise vec3 rotation_pose =
+      moment + vec3(2.0 * (covariance_product[2][1] - covariance_product[1][2]),
+                    2.0 * (covariance_product[0][2] - covariance_product[2][0]),
+                    2.0 * (covariance_product[1][0] - covariance_product[0][1]));
+  pose[0] = translation_pose.x;
+  pose[1] = translation_pose.y;
+  pose[2] = translation_pose.z;
+  pose[3] = rotation_pose.x;
+  pose[4] = rotation_pose.y;
+  pose[5] = rotation_pose.z;
+}
+
+mat3 CalculateRotationScaleGradient(mat3 covariance_world_gradient, mat3 rotation_scale) {
+  precise mat3 rotation_scale_gradient;
+  for (int row = 0; row < 3; ++row) {
+    for (int col = 0; col < 3; ++col) {
+      rotation_scale_gradient[col][row] =
+          2.0 * (covariance_world_gradient[0][row] * rotation_scale[col][0] +
+                 covariance_world_gradient[1][row] * rotation_scale[col][1] +
+                 covariance_world_gradient[2][row] * rotation_scale[col][2]);
+    }
+  }
+  return rotation_scale_gradient;
+}
+
+void WriteLogScaleGradients(uint index, uint n, mat3 rotation, mat3 rotation_scale_gradient,
+                            GaussianParameters gaussian, float log_compensation_gradient) {
+  for (int axis = 0; axis < 3; ++axis) {
+    precise float scale_gradient = rotation[axis][0] * rotation_scale_gradient[axis][0] +
+                                   rotation[axis][1] * rotation_scale_gradient[axis][1] +
+                                   rotation[axis][2] * rotation_scale_gradient[axis][2];
+    precise float log_scale_gradient = scale_gradient * gaussian.scale[axis];
+    if (gaussian.smoothing_variance > 0.0) {
+      const float trained = gaussian.trained_scale[axis];
+      precise float drawn_squared = gaussian.scale[axis] * gaussian.scale[axis];
+      log_scale_gradient =
+          DivideRn(log_scale_gradient * (trained * trained) +
+                       log_compensation_gradient * gaussian.smoothing_variance,
+                   drawn_squared);
+    }
+    gradients[(3u + uint(axis)) * n + index] = log_scale_gradient;
+  }
+}
+
+void WriteQuaternionGradients(uint index, uint n, vec4 quaternion, mat3 rotation_scale_gradient,
+                              vec3 scale) {
+  precise mat3 rotation_gradient;
+  for (int col = 0; col < 3; ++col) {
+    rotation_gradient[col] = rotation_scale_gradient[col] * scale[col];
+  }
+  const vec4 quaternion_gradient = QuaternionGradient(quaternion, rotation_gradient);
+  for (int axis = 0; axis < 4; ++axis) {
+    gradients[(6u + uint(axis)) * n + index] = quaternion_gradient[axis];
+  }
+}
+
+void WriteScaleAndRotationGradients(uint index, uint n, GaussianParameters gaussian,
+                                    CovarianceProjection projection,
+                                    mat3 covariance_world_gradient,
+                                    float log_compensation_gradient) {
+  precise mat3 rotation_scale_gradient =
+      CalculateRotationScaleGradient(covariance_world_gradient, projection.rotation_scale);
+  WriteLogScaleGradients(index, n, projection.rotation, rotation_scale_gradient, gaussian,
+                         log_compensation_gradient);
+  WriteQuaternionGradients(index, n, gaussian.quaternion, rotation_scale_gradient,
+                           gaussian.scale);
+}
+
+void WritePositionGradient(uint index, uint n, vec3 position_gradient) {
+  for (int axis = 0; axis < 3; ++axis) {
+    gradients[uint(axis) * n + index] = position_gradient[axis];
+  }
+}
+
+void WriteOpacityGradient(uint index, uint n, uint slot, GpuSplatScreenGradient screen,
+                          float activated_opacity, float smoothing_compensation) {
+  const float compensation = compensations[slot];
+  precise float opacity_gradient = screen.opacity * compensation * smoothing_compensation *
+                                   activated_opacity * (1.0 - activated_opacity);
+  gradients[10u * n + index] = opacity_gradient;
+}
+
+void WriteMeanPixel(uint index, uint n, GpuSplatScreenGradient screen) {
+  mean_pixels[index] = screen.mean_x;
+  mean_pixels[n + index] = screen.mean_y;
+}
+
+void ChainGaussian(uint index, uint n, uint slot, SplatParameterGradientParameters p,
+                   out float pose[6]) {
+  const GpuSplat splat = splats[slot];
+  const GpuSplatScreenGradient screen = screen_gradients[slot];
+  const GaussianParameters gaussian = ReadGaussianParameters(index, n, p);
+  const CovarianceProjection projection = ProjectCovariance(gaussian, p);
+  precise float activated_opacity = ActivateOpacity(gaussian.logit_opacity);
+  precise float opacity_factor = activated_opacity * gaussian.smoothing_compensation;
+  float symmetric_gradient[2][2];
+  CalculateSymmetricPixelGradient(splat, screen, projection, opacity_factor, p,
+                                  symmetric_gradient);
+  mat3 covariance_world_gradient;
+  float jacobian_gradient[2][3];
+  ChainPixelCovarianceGradient(symmetric_gradient, projection, covariance_world_gradient,
+                               jacobian_gradient);
+  precise vec3 point_camera_gradient =
+      CalculatePointCameraGradient(screen, projection, jacobian_gradient, p);
+  precise vec3 view_direction_gradient = ChainColor(index, n, gaussian.mean_world, screen, p);
+  precise vec3 position_gradient = CalculatePositionGradient(
+      projection.world_to_camera, point_camera_gradient, view_direction_gradient);
+  CalculatePoseGradient(projection, symmetric_gradient, point_camera_gradient,
+                        view_direction_gradient, pose);
+  precise float log_compensation_gradient = screen.opacity * splat.opacity;
+  WriteScaleAndRotationGradients(index, n, gaussian, projection, covariance_world_gradient,
+                                 log_compensation_gradient);
+  WritePositionGradient(index, n, position_gradient);
+  WriteOpacityGradient(index, n, slot, screen, activated_opacity,
+                       gaussian.smoothing_compensation);
+  WriteMeanPixel(index, n, screen);
+}
+
+void main() {
+  const SplatParameterGradientParameters p = constants.p;
+  const uint index = gl_GlobalInvocationID.x;
+  const uint local = gl_LocalInvocationID.x;
+  const uint group = gl_WorkGroupID.x;
+  float pose[6] = float[6](0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  const uint n = uint(p.gaussian_count);
+  int sorted_slot = -1;
+  if (index < n) {
+    sorted_slot = sorted_slots[index];
+  }
+  if (index < n && sorted_slot < 0) {
+    for (uint column = 0u; column < kCompactGradientColumns; ++column) {
+      gradients[column * n + index] = 0.0;
+    }
+    mean_pixels[index] = 0.0;
+    mean_pixels[n + index] = 0.0;
+  }
+  if (sorted_slot >= 0) {
+    ChainGaussian(index, n, uint(sorted_slot), p, pose);
+  }
+  for (uint term = 0u; term < 6u; ++term) {
+    pose_partials[term * kThreadgroupSize + local] = pose[term];
+  }
+  barrier();
+  for (uint stride = kThreadgroupSize / 2u; stride > 0u; stride /= 2u) {
+    if (local < stride) {
+      for (uint term = 0u; term < 6u; ++term) {
+        precise float sum = pose_partials[term * kThreadgroupSize + local] +
+                            pose_partials[term * kThreadgroupSize + local + stride];
+        pose_partials[term * kThreadgroupSize + local] = sum;
+      }
+    }
+    barrier();
+  }
+  if (local == 0u) {
+    for (uint term = 0u; term < 6u; ++term) {
+      pose_sums[6u * group + term] = pose_partials[term * kThreadgroupSize];
+    }
+  }
+}
