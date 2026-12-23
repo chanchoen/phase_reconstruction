@@ -162,9 +162,9 @@ static domain::frame::ViewImageSource OrientedAs(int orientation) {
   return description;
 }
 
-static bool WaitForSpills(ViewImageCache& cache, std::size_t count) {
-  const std::chrono::steady_clock::time_point deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+static bool WaitForSpills(ViewImageCache& cache, std::size_t count,
+                          std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+  const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + timeout;
   while (cache.spilled_count() < count) {
     if (std::chrono::steady_clock::now() > deadline) {
       return false;
@@ -206,6 +206,25 @@ TEST(ViewImageCache, AnImageOverTheBudgetIsSpilledAndReadBackFromTheSpillOnly) {
   EXPECT_EQ(first->width(), 64);
   EXPECT_EQ(first->height(), 32);
   EXPECT_TRUE(std::filesystem::exists(directory.path() / "spill" / "1.jpg"));
+}
+
+TEST(ViewImageCache, ImagesThatCannotBeSpilledStayInMemory) {
+  const ScopedTempDirectory directory;
+  const std::filesystem::path blocker = directory.path() / "file";
+  ASSERT_TRUE(io::ImageWriter::Run(MakeCodes(8, 8, 1), directory.path() / "file.jpg"));
+  std::filesystem::rename(directory.path() / "file.jpg", blocker);
+  ViewImageCache cache(64 * 32 * 3);
+  cache.set_spill_directory(blocker / "spill");
+  std::vector<std::shared_ptr<const domain::frame::ViewImageSource>> sources;
+  for (int index = 0; index < 4; ++index) {
+    sources.push_back(
+        cache.Adopt(std::make_shared<const domain::frame::RgbImage>(MakeCodes(64, 32, index)), {}));
+  }
+  EXPECT_FALSE(WaitForSpills(cache, 1, std::chrono::milliseconds(200)));
+  for (const auto& source : sources) {
+    EXPECT_NE(cache.Read(source), nullptr);
+  }
+  EXPECT_EQ(cache.entry_count(), 4u);
 }
 
 TEST(ViewImageCache, SavesAStoredImageAsAJpegWhetherInMemoryOrSpilled) {
@@ -265,6 +284,9 @@ TEST(ViewImageCache, RemovesTheSpillFolderItMadeWhenItEnds) {
     ASSERT_TRUE(WaitForSpills(cache, 1));
     spill = cache.spill_directory();
     EXPECT_TRUE(std::filesystem::is_directory(spill));
+#if !defined(_WIN32)
+    EXPECT_EQ(std::filesystem::status(spill).permissions(), std::filesystem::perms::owner_all);
+#endif
   }
   EXPECT_FALSE(std::filesystem::exists(spill));
 }

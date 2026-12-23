@@ -5,8 +5,14 @@ include("${CMAKE_CURRENT_LIST_DIR}/download_binary_package.cmake")
 function(phase_copy_runtime_files target)
     get_target_property(files phase_base PHASE_RUNTIME_FILES)
     if(files)
+        if(UNIX AND NOT APPLE)
+            # Windows looks for libraries beside the program; the ELF loader does when told to.
+            set_property(TARGET "${target}" APPEND PROPERTY BUILD_RPATH "$ORIGIN")
+        endif()
         add_custom_command(TARGET "${target}" POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${files} "$<TARGET_FILE_DIR:${target}>"
+            COMMAND "${CMAKE_COMMAND}" "-DOUTPUT_DIRECTORY=$<TARGET_FILE_DIR:${target}>"
+                "-DLOCK_FILE=${CMAKE_BINARY_DIR}/CMakeFiles/phase_runtime_files.lock"
+                -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/copy_runtime_files.cmake" -- ${files}
             VERBATIM)
     endif()
 endfunction()
@@ -59,9 +65,11 @@ function(phase_package_depth_model target)
 
     # A target instead of a post-build step: a deleted model comes back without relinking. The
     # generated script holds the target's folder, because a command that names it would depend on the
-    # target, a cycle, when the parent's policies are older than CMake 3.19 (CMP0112).
+    # target, a cycle, when the parent's policies are older than CMake 3.19 (CMP0112). The lock keeps
+    # the copies of two programs in one folder apart: Ninja runs them at the same time.
     set(copy_script "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/${target}_depth_model_$<CONFIG>.cmake")
     file(GENERATE OUTPUT "${copy_script}" CONTENT "\
+file(LOCK [==[${CMAKE_BINARY_DIR}/CMakeFiles/phase_depth_model.lock]==] GUARD PROCESS TIMEOUT 600)
 set(output_dir [==[$<TARGET_FILE_DIR:${target}>/models/depth_anything]==])
 file(MAKE_DIRECTORY \"\${output_dir}\")
 foreach(name depth_anything_3_small.onnx ${manifest})

@@ -11,7 +11,8 @@
 # this build uses (same toolset version). CL carries /d1trimfile so the file names compiled into the
 # libraries (__FILE__) are relative to PHASE_FFMPEG_TRIM_PREFIX. Elsewhere: the system shell and the
 # pinned GNU make PHASE_FFMPEG_MAKE_SOURCE (downloaded by ffmpeg.cmake, built first by build_make.sh
-# and put first on PATH), with the toolchain every external gets (external_project_manager.cmake):
+# and put first on PATH) and, on x86_64, the pinned NASM PHASE_FFMPEG_NASM_SOURCE (build_nasm.sh, on
+# PATH likewise), with the toolchain every external gets (external_project_manager.cmake):
 # this build's C compiler (also the host compiler), ar, ranlib and strip, and on macOS CMAKE_OSX_SYSROOT,
 # CMAKE_OSX_DEPLOYMENT_TARGET and CMAKE_OSX_ARCHITECTURES, so nothing comes from the shell's PATH
 # or SDK lookup. CFLAGS (CMAKE_C_FLAGS, with the forwarded -ffile-prefix-map trim) and LDFLAGS go
@@ -23,6 +24,7 @@ project(PhaseFfmpeg LANGUAGES C)
 set(PHASE_FFMPEG_CONFIGURE_ARGS "" CACHE STRING "FFmpeg configure arguments (the feature selection)")
 set(PHASE_FFMPEG_MSYS2 "" CACHE PATH "MSYS2 root (Windows)")
 set(PHASE_FFMPEG_MAKE_SOURCE "" CACHE PATH "GNU make source (not Windows)")
+set(PHASE_FFMPEG_NASM_SOURCE "" CACHE PATH "NASM source (x86_64, not Windows)")
 set(PHASE_FFMPEG_TRIM_PREFIX "" CACHE PATH "path prefix removed from the compiled file names")
 
 set(kWork  "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg_work")
@@ -111,7 +113,24 @@ else()
         COMMENT "FFmpeg : GNU make"
         VERBATIM
     )
-    set(kCommand ${CMAKE_COMMAND} -E env "PATH=${kMakeWork}:$ENV{PATH}"
+    set(kToolPath "${kMakeWork}")
+    set(kNasm)
+    if(PHASE_FFMPEG_NASM_SOURCE)
+        set(kNasmWork "${CMAKE_CURRENT_BINARY_DIR}/nasm_work")
+        set(kNasm "${kNasmWork}/nasm")
+        set(kNasmScript "${CMAKE_CURRENT_SOURCE_DIR}/build_nasm.sh")
+        add_custom_command(
+            OUTPUT  "${kNasm}"
+            COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" "AR=${CMAKE_AR}"
+                    "RANLIB=${CMAKE_RANLIB}" "CFLAGS=${kCompileFlags}" "LDFLAGS=${kTargetFlags}"
+                    sh "${kNasmScript}" "${PHASE_FFMPEG_NASM_SOURCE}" "${kNasmWork}" "${kMake}" ${kJobs}
+            DEPENDS "${kNasmScript}" "${kMake}"
+            COMMENT "FFmpeg : NASM"
+            VERBATIM
+        )
+        string(APPEND kToolPath ":${kNasmWork}")
+    endif()
+    set(kCommand ${CMAKE_COMMAND} -E env "PATH=${kToolPath}:$ENV{PATH}"
         "CFLAGS=${kCompileFlags}" "LDFLAGS=${kTargetFlags}"
         sh "${kScript}" "${kSourceRelative}" "${kWork}" "${kStage}" ${kJobs} ${kArguments})
 endif()
@@ -121,7 +140,7 @@ add_custom_command(
     OUTPUT  "${kBuilt}"
     COMMAND ${kCommand}
     COMMAND ${CMAKE_COMMAND} -E touch "${kBuilt}"
-    DEPENDS "${kScript}" ${kMake}
+    DEPENDS "${kScript}" ${kMake} ${kNasm}
     COMMENT "FFmpeg : configure, make and make install"
     VERBATIM
 )

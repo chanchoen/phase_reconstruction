@@ -32,7 +32,8 @@ function(PhaseSelectParentDependencies)
             "tiny_ply;tinyply::tinyply"
             "nanoflann;nanoflann::nanoflann"
             "tbb;TBB::tbb"
-            "onnxruntime;onnxruntime::onnxruntime")
+            "onnxruntime;onnxruntime::onnxruntime"
+            "ffmpeg;FFmpeg::FFmpeg")
         list(GET pair 0 key)
         list(GET pair 1 target)
         if(TARGET "${target}")

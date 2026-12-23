@@ -1,5 +1,5 @@
-#ifndef APPS_LIBRARY_VIDEO_FRAME_READER_H_
-#define APPS_LIBRARY_VIDEO_FRAME_READER_H_
+#ifndef APPS_CLI_VIDEO_FRAME_READER_H_
+#define APPS_CLI_VIDEO_FRAME_READER_H_
 
 #include <memory>
 #include <optional>
@@ -10,10 +10,8 @@
 #include "core/ports/common/progress_reporter.h"
 #include "domain/frame/capture_set.h"
 
-namespace phase::apps::library {
+namespace phase::apps::cli {
 
-// The frames of a video, decoded with FFmpeg. std::nullopt when stopped; throws std::runtime_error
-// with a message for the user when the video gives no usable frame.
 class VideoFrameReader {
  public:
   static std::optional<domain::frame::CaptureSet> Run(
@@ -21,6 +19,6 @@ class VideoFrameReader {
       std::shared_ptr<core::ports::ProgressReporter> progress, std::stop_token stop_token);
 };
 
-}  // namespace phase::apps::library
+}  // namespace phase::apps::cli
 
-#endif  // APPS_LIBRARY_VIDEO_FRAME_READER_H_
+#endif  // APPS_CLI_VIDEO_FRAME_READER_H_

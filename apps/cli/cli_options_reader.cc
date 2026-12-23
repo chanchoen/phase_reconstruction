@@ -230,7 +230,8 @@ std::string CliOptionsReader::UsageText() {
          "200000)\n"
          "  --no-depth                train from the SfM points only\n"
          "  --init FILE.ply           train: dense points written by the depth command\n"
-         "  --quality Q               draft | standard | high (default standard)\n"
+         "  --quality Q               draft | standard | high (default standard): 3000, 5000 or\n"
+         "                            10000 iterations, more in proportion above 250 images\n"
          "  --holdout K               hold out every K-th view for PSNR/SSIM (default 8; 0 = "
          "none)\n";
 }

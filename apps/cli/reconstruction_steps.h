@@ -13,6 +13,7 @@
 #include "domain/frame/point_set.h"
 #include "domain/frame/sparse_model.h"
 #include "domain/geometry/point_cloud.h"
+#include "domain/sfm/sfm_reconstruction.h"
 #include "domain/splat/gaussian_set.h"
 
 namespace phase::apps::cli {
@@ -80,6 +81,8 @@ class ReconstructionSteps {
   static constexpr const char* kImageRootFile_ = "image_root.txt";
 
  private:
+  static void MatchSolvedModel(const domain::frame::SparseModel& model,
+                               domain::sfm::SfmReconstruction* tracks);
   static std::filesystem::path DepthModelDirectory(const CliOptions& options);
   static std::filesystem::path FindImages(const std::filesystem::path& dataset,
                                           const std::filesystem::path& sparse);

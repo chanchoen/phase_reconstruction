@@ -118,12 +118,14 @@ sparse reconstruction and PLY files with other tools.
 | | |
 |---|---|
 | Windows | Windows 10/11 x64, Visual Studio 2022 (MSVC), a GPU driver with Vulkan 1.3 |
+| Linux | x86_64, GCC 11 or later (tested with GCC 11.4 and 13.4 on Ubuntu 22.04 and GCC 13.3 on Ubuntu 24.04), Ninja, Python 3, a GPU driver with Vulkan 1.3 and the Vulkan loader (`libvulkan.so.1`) |
 | macOS | **macOS 15.5 or later on Apple silicon** (Vulkan runs on Metal through MoltenVK, fetched by the build; no Vulkan SDK needed) |
 | GPU | Vulkan 1.3 with compute subgroup size control that allows **32-wide subgroups** (current NVIDIA, AMD, Intel and Apple GPUs) |
-| Build tools | CMake 3.30 or later, Git; on Windows the FFmpeg build fetches its own MSYS2 tools |
+| Build tools | CMake 3.30 or later, Git; the FFmpeg build fetches its own tools (MSYS2 on Windows, GNU make on macOS and Linux, NASM on Linux) |
 | Model export | [uv](https://docs.astral.sh/uv/) (Python 3.12); not needed where a [model package](#depth-model) is published |
 
-Linux has platform code but has not been built or tested yet.
+On Linux the build, the CPU tests and the depth step are tested. The Vulkan steps (`sfm`, `train` and
+`run`) have not been run on a Linux GPU yet. Depth inference uses the CPU there.
 
 ## Build
 
@@ -131,6 +133,20 @@ Linux has platform code but has not been built or tested yet.
 cmake -S . -B build -G "Visual Studio 17 2022"     # or: -G "Ninja Multi-Config"
 cmake --build build --config Release
 ```
+
+Linux needs the Ninja generator, and a newer CMake than Ubuntu 22.04 and 24.04 package (3.30 or
+later, from [cmake.org](https://cmake.org/download/)):
+
+```
+sudo apt install build-essential git ninja-build python3 libvulkan1
+cmake -S . -B build -G "Ninja Multi-Config"
+cmake --build build --config Release
+```
+
+`build/Release/` then holds the programs with the third-party libraries they need, and can be moved as
+a whole on this machine or to one whose glibc and libstdc++ are at least as new.
+
+The source and build paths must not contain spaces: FFmpeg and GNU make refuse them.
 
 The first configure downloads and builds the pinned third-party libraries into `build/_deps`
 (Eigen, oneTBB, glog, glslang, Vulkan headers, VMA, ONNX Runtime, a minimal LGPL FFmpeg, and on
@@ -210,7 +226,12 @@ phase_reconstruction train   --dataset work/dataset --init work/dense_points.ply
   A smaller positive integer lowers the limit. The default sampling rate remains 10 fps.
 - `--matcher auto` now uses sequential matching at every image count. Select
   `--matcher exhaustive` explicitly for all pairs.
-- `run` shares one image cache across the stages. The cache can spill to temporary storage.
+- Training runs 3,000 (`draft`), 5,000 (`standard`) or 10,000 (`high`) iterations for up to 250
+  training images. Above that the run grows in proportion, so that every image is still visited
+  about 12, 20 or 40 times: 1,000 images train for 12,000, 20,000 or 40,000 iterations. Training
+  ends early only when it is stopped or runs out of memory; no quality target ends it.
+- `run` shares one image cache across the stages. The cache can spill to temporary storage
+  (on Linux, set `TMPDIR` to a folder on disk where `/tmp` is kept in memory).
   Frame selection preserves the original video indices and timestamps. `extract` writes JPEG
   frames to `keyframes/` or, with `--all-frames`, `decoded/`. Use a fresh output directory
   for each capture. Existing directories are preserved.
@@ -349,7 +370,8 @@ int main(int argc, char** argv) {
   }
   const domain::splat::OptimizationSettings settings =
       core::geometry::OptimizationQualitySettingsCalculator::Run(
-          domain::splat::OptimizationQuality::kStandard, domain::splat::OptimizationSettings());
+          domain::splat::OptimizationQuality::kStandard, solved.loaded().views().size(),
+          domain::splat::OptimizationSettings());
   const auto trained = core::module::GaussianSceneOptimizer::Run(
       *start.gaussians(), solved.loaded().views(), settings, rasterizer, cache, {},
       std::make_shared<infrastructure::progress::ProgressReporterWithStream>(&std::cout, "train"));
@@ -401,6 +423,10 @@ see the parent targets.
 | `zlib` | `ZLIB::ZLIB` | zlib headers and library |
 | `tbb` | `TBB::tbb` | oneTBB headers and library |
 | `onnxruntime` | `onnxruntime::onnxruntime` | ONNX Runtime headers and library with DirectML on Windows or CoreML on macOS |
+| `ffmpeg` | `FFmpeg::FFmpeg` | FFmpeg 8.1 headers and the shared libraries avformat, avcodec, swscale and avutil, built with at least the `file` protocol and the demuxers, decoders and parsers of [Phase's own build](cmake/external/fetch_content/ffmpeg.cmake) |
+
+With `ffmpeg` from the parent, the parent also ships the FFmpeg runtime files and license
+(LGPL, see `NOTICE`). A decoder missing from its build shows only when a video is opened.
 
 List the dependencies that **must** come from the parent in `PHASE_REQUIRED_PARENT_DEPS`.
 Configuration stops before downloading dependencies if a required target is missing or a key
@@ -423,19 +449,19 @@ runtime. When enabling Phase's tests with a parent ONNX Runtime, set
 `PHASE_PARENT_ONNXRUNTIME_VERSION` to its reported version. Tests reuse `GTest::gtest_main`
 when available.
 
-The [Windows consumer test](tests/cmake/parent/CMakeLists.txt) illustrates all seven dependencies.
+The [consumer test](tests/cmake/parent/CMakeLists.txt) (Windows and Linux) illustrates all eight dependencies.
 After the standalone Release build in `build/`, run it from the repository root with
 
 ```
-cmake -S tests/cmake/parent -B build/host -G "Visual Studio 17 2022"
+cmake -S tests/cmake/parent -B build/host -G "Visual Studio 17 2022"     # or: -G "Ninja Multi-Config"
 cmake --build build/host --config Release --target phase_consumer
 ctest --test-dir build/host -C Release --output-on-failure
 ```
 
-### Photos or a video to a point cloud
+### Decoded images to a point cloud or to Gaussian splats
 
-`phase::point_cloud` runs every step behind one header, `phase/point_cloud_reconstructor.h`. The
-header needs the standard library only and `src/` is not passed on, so it fits a project whose own
+`phase::point_cloud` runs every step behind the headers of `include/phase/`, one class per header.
+They need the standard library only and `src/` is not passed on, so they fit a project whose own
 headers share paths with `src/`.
 
 ```cmake
@@ -445,13 +471,68 @@ phase_package_depth_model(my_app)      # models/depth_anything/ beside my_app
 ```
 
 ```cpp
+#include "phase/point_cloud_reconstructor.h"
+
 const phase::PointCloudReconstructor reconstructor(program_directory / "models");
-const auto cloud = reconstructor.RunWithVideo("room.mp4", observer, stop_token);
+const auto cloud = reconstructor.Run(images, observer, stop_token);
 ```
 
-`RunWithPhotos` takes a list of files. Progress and the counts of unreadable and registered images
-arrive at a `phase::PointCloudReconstructionObserver`. Failures throw `std::runtime_error` with a
-message for the user. Z is up, and the scale is arbitrary.
+The library takes decoded images only. Reading photo files and videos is the caller's part: the
+CLI does it in `apps/cli`, and `phase::video` decodes videos and selects keyframes. `images` is the
+caller's `phase::ImageSequence`:
+
+| Member | Contract |
+|---|---|
+| `size()` | The number of images. The sequence outlives the call. |
+| `Name(index)` | The file name in UTF-8, without its folder. It appears in messages, and two images can share it. |
+| `Decode(index)` | A `phase::DecodedImage`: 8-bit RGB at full size, row by row from the top, upright (EXIF orientation applied); `width * height * 3` values moved in through `pixels()`. `std::nullopt` when the image cannot be decoded: it is left out and counted. Called from several threads at once. |
+
+Images are used in the order of the sequence, which is the order they were taken in; the library does
+not sort them. They must come from one camera with fixed settings.
+
+For a video, decode its frames at `phase::VideoKeyframeSelector::kFramesPerSecond_` (10 per
+second) and let the selector choose the frames to reconstruct from, by the rule the CLI uses
+(sharp frames that differ enough from the last chosen one):
+
+```cpp
+#include "phase/video_keyframe_selector.h"
+
+const auto keyframes = phase::VideoKeyframeSelector::Run(frames, stop_token);   // frame indices
+```
+
+`frames` is an `ImageSequence` again. `Decode` is called once per frame, in order and from the
+calling thread, so a decoder that only reads forward can serve it; a frame it cannot decode is
+skipped. The result holds the indices of the chosen frames in order, and is `std::nullopt` when
+stopped.
+
+Progress and the counts of undecodable and registered images arrive at a
+`phase::ReconstructionObserver`, possibly from a worker thread. `Run` returns `nullptr` when
+stopped and throws `std::runtime_error` with a message for the user when no result can be made.
+A `phase::ReconstructedPointCloud` holds x, y, z and r, g, b of each point; Z is up, and the
+scale is arbitrary.
+
+`phase::GaussianSplatReconstructor` goes on to train Gaussian splats, as the CLI's `run` does,
+and returns them in memory instead of writing a PLY file:
+
+```cpp
+#include "phase/gaussian_splat_reconstructor.h"
+
+const phase::GaussianSplatReconstructor reconstructor(program_directory / "models");
+const auto splats =
+    reconstructor.Run(images, phase::GaussianSplatQuality::kStandard, observer, stop_token);
+```
+
+It trains on every image; the qualities are those of `--quality`. A
+`phase::ReconstructedGaussianSplats` holds the values a splat PLY file stores, each as one array
+with the values of a Gaussian together:
+
+| Member | Values per Gaussian |
+|---|---|
+| `positions()` | 3: x, y, z |
+| `log_scales()` | 3: the natural logarithm of the scale along each axis |
+| `rotations()` | 4: the quaternion w, x, y, z |
+| `logit_opacities()` | 1: the opacity before the sigmoid |
+| `sh_coefficients()` | 3 × (`sh_degree()` + 1)²: r, g, b of each spherical harmonic, the constant term first |
 
 ## Libraries
 
@@ -463,7 +544,7 @@ message for the user. Z is up, and the scale is arbitrary.
 | `phase_depth` | ONNX Runtime inference of Depth Anything 3, depth fitting to SfM points, multi-view agreement |
 | `phase_splat` | Gaussian splatting training on Vulkan |
 | `phase_video` | FFmpeg decoding and keyframe selection |
-| `phase_point_cloud` | photos or a video to a point cloud, behind `include/phase/` |
+| `phase_point_cloud` | decoded images to a point cloud or to Gaussian splats, and video keyframes, behind `include/phase/` |
 
 Source layout (`src/`): `domain/` holds data and its invariants, `core/` the algorithms and the
 interfaces (`core/ports/`) that `infrastructure/` implements with Vulkan, ONNX Runtime, FFmpeg and

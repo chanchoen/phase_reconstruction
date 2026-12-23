@@ -69,8 +69,12 @@ std::shared_ptr<const domain::frame::ViewImageSource> ViewImageCache::AdoptFile(
   {
     const std::lock_guard<std::mutex> lock(mutex_);
     ReleaseDroppedLocked();
+    const std::filesystem::path directory = SpillDirectoryLocked();
+    if (directory.empty()) {
+      return nullptr;
+    }
     source->set_stored_id(++next_stored_id_);
-    held = SpillDirectoryLocked() / (std::to_string(source->stored_id()) + ".jpg");
+    held = directory / (std::to_string(source->stored_id()) + ".jpg");
   }
   std::error_code error;
   std::filesystem::copy_file(path, held, std::filesystem::copy_options::overwrite_existing, error);
@@ -271,6 +275,7 @@ void ViewImageCache::ReleaseStoredLocked(std::uint64_t stored_id) {
     std::filesystem::remove(spilled->second, error);
     spilled_.erase(spilled);
   }
+  unspillable_.erase(stored_id);
   if (spilling_.count(stored_id) > 0) {
     dropped_while_spilling_.insert(stored_id);
   }
@@ -331,7 +336,8 @@ void ViewImageCache::EvictLocked(std::uint64_t protected_id) {
     std::map<std::uint64_t, Entry>::iterator oldest = entries_.end();
     for (std::map<std::uint64_t, Entry>::iterator entry = entries_.begin(); entry != entries_.end();
          ++entry) {
-      if (entry->first == protected_id || spilling_.count(entry->first) > 0) {
+      if (entry->first == protected_id || spilling_.count(entry->first) > 0 ||
+          unspillable_.count(entry->first) > 0) {
         continue;
       }
       if (oldest == entries_.end() || entry->second.last_use < oldest->second.last_use) {
@@ -364,32 +370,43 @@ bool ViewImageCache::QueueSpillLocked(std::uint64_t stored_id, const Entry& entr
 }
 
 void ViewImageCache::WriteSpill(std::unique_lock<std::mutex>* lock, Spill spill) {
-  const std::filesystem::path path =
-      SpillDirectoryLocked() / (std::to_string(spill.stored_id) + ".jpg");
+  const std::filesystem::path directory = SpillDirectoryLocked();
+  const std::filesystem::path path = directory / (std::to_string(spill.stored_id) + ".jpg");
   lock->unlock();
-  const bool is_written = io::ImageWriter::Run(*spill.codes, path, kSpillJpegQuality_);
+  const bool is_written =
+      !directory.empty() && io::ImageWriter::Run(*spill.codes, path, kSpillJpegQuality_);
   lock->lock();
   spilling_.erase(spill.stored_id);
-  if (dropped_while_spilling_.erase(spill.stored_id) > 0) {
+  const bool is_dropped = dropped_while_spilling_.erase(spill.stored_id) > 0;
+  if (is_written && !is_dropped) {
+    spilled_[spill.stored_id] = path;
+  } else if (!directory.empty()) {
     std::error_code error;
     std::filesystem::remove(path, error);
-  } else if (is_written) {
-    spilled_[spill.stored_id] = path;
+  }
+  if (!is_written && !is_dropped) {
+    unspillable_.insert(spill.stored_id);
   }
   EvictLocked(kNoStoredId_);
   changed_.notify_all();
 }
 
 std::filesystem::path ViewImageCache::SpillDirectoryLocked() {
+  std::error_code error;
   if (spill_directory_.empty()) {
+    const std::filesystem::path temporary = std::filesystem::temp_directory_path(error);
+    if (error || temporary.empty()) {
+      return {};
+    }
     std::random_device device;
-    spill_directory_ =
-        std::filesystem::temp_directory_path() /
-        ("phase_image_spill_" + std::to_string(device()) + "_" + std::to_string(device()));
+    spill_directory_ = temporary / ("phase_image_spill_" + std::to_string(device()) + "_" +
+                                    std::to_string(device()));
     owns_spill_directory_ = true;
   }
-  std::error_code error;
   std::filesystem::create_directories(spill_directory_, error);
+  if (owns_spill_directory_) {
+    std::filesystem::permissions(spill_directory_, std::filesystem::perms::owner_all, error);
+  }
   return spill_directory_;
 }
 

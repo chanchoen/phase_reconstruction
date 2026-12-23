@@ -2,13 +2,16 @@
 
 #include <cmath>
 #include <cstddef>
-#include <cstdlib>
+#include <locale>
+
+#include "core/io/ply/ply_ascii_number_facet.h"
 
 namespace phase::core::io {
 
 std::optional<PlyValueColumns> PlyAsciiColumnReader::Run(
     std::istream* stream, const std::vector<tinyply::PlyElement>& elements,
     const std::vector<PlyColumnRequest>& requests) {
+  stream->imbue(std::locale(std::locale::classic(), new PlyAsciiNumberFacet()));
   PlyValueColumns columns = CalculateEmptyColumns(requests);
   for (const tinyply::PlyElement& element : elements) {
     if (!ReadElement(element, stream, &columns)) {
@@ -73,13 +76,8 @@ bool PlyAsciiColumnReader::ReadProperty(const tinyply::PlyProperty& property, st
 }
 
 std::optional<double> PlyAsciiColumnReader::ReadValue(std::istream* stream) {
-  std::string token;
-  if (!(*stream >> token)) {
-    return std::nullopt;
-  }
-  char* end = nullptr;
-  const double value = std::strtod(token.c_str(), &end);
-  if (end != token.c_str() + token.size()) {
+  double value = 0.0;
+  if (!(*stream >> value)) {
     return std::nullopt;
   }
   return value;

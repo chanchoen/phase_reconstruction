@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 os.environ['OPENBLAS_NUM_THREADS'] = '1'
@@ -17,12 +18,17 @@ INK = '#10191e'
 WHITE = '#f4f6f5'
 GREY = '#a6b8be'
 MINT = '#89edba'
-FONTS = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts'
+# Pillow searches the font folders of the system. The published videos use the Windows fonts.
+if sys.platform == 'win32':
+    RENDERER = 'phase_render.exe'
+    FONTS = {'regular': 'segoeui.ttf', 'bold': 'segoeuib.ttf', 'mono': 'consola.ttf'}
+else:
+    RENDERER = 'phase_render'
+    FONTS = {'regular': 'DejaVuSans.ttf', 'bold': 'DejaVuSans-Bold.ttf', 'mono': 'DejaVuSansMono.ttf'}
 
 
 def label(draw, xy, value, size, color=WHITE, weight='regular', anchor='la'):
-    family = {'regular': 'segoeui', 'bold': 'segoeuib', 'mono': 'consola'}[weight]
-    font = ImageFont.truetype(str(FONTS / (family + '.ttf')), size)
+    font = ImageFont.truetype(FONTS[weight], size)
     draw.text(xy, str(value), font=font, fill=color, anchor=anchor)
 
 
@@ -173,7 +179,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('run_dir', type=Path)
     parser.add_argument('--assets', type=Path, default=Path('docs/assets'))
-    parser.add_argument('--renderer', type=Path, default=Path('build/Release/phase_render.exe'))
+    parser.add_argument('--renderer', type=Path, default=Path('build/Release') / RENDERER)
     parser.add_argument('--reuse-frames', action='store_true')
     args = parser.parse_args()
     run = json.loads((args.run_dir / 'metrics.json').read_text())

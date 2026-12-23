@@ -22,6 +22,9 @@ if(kPlatform STREQUAL "windows")
 else()
     set(kTbbLibs "${kTbbConfigRoot}/lib/libtbb$<$<CONFIG:Debug>:_debug>${CMAKE_SHARED_LIBRARY_SUFFIX}")
     set(kTbbDlls)
+    if(kPlatform STREQUAL "linux")
+        set(kTbbDlls "${kTbbLibs}.12")
+    endif()
 endif()
 
 set(project_external_includes

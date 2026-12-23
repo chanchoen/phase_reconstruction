@@ -10,6 +10,8 @@ from pathlib import Path
 
 import psutil
 
+PROGRAM = 'phase_measure.exe' if sys.platform == 'win32' else 'phase_measure'
+
 
 class Item(c.Structure):
     _fields_ = [('name', c.c_wchar_p), ('status', c.c_uint32), ('value', c.c_double)]
@@ -93,7 +95,7 @@ def measure(args, scene, repeat):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('data', type=Path)
-    parser.add_argument('--exe', type=Path, default=Path('build/Release/phase_measure.exe'))
+    parser.add_argument('--exe', type=Path, default=Path('build/Release') / PROGRAM)
     parser.add_argument('--work', type=Path, default=Path('build/bench'))
     parser.add_argument('--scenes', nargs='+', default=['garden', 'kitchen'], choices=['garden', 'kitchen'])
     args = parser.parse_args()

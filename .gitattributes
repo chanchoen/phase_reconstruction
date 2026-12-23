@@ -1,0 +1,3 @@
+* text=auto
+# sh stops at a carriage return, and a Windows checkout can be built from WSL or a container.
+*.sh text eol=lf

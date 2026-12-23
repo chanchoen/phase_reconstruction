@@ -22,7 +22,7 @@ static std::unique_ptr<InferenceSessionWithOnnxRuntime> LoadIdentity(
     const std::vector<std::string>& providers) {
   InferenceSessionOptions options;
   options.set_execution_providers(providers);
-  ModelFileHashReader hash_reader({});
+  ModelFileHashReader hash_reader{std::filesystem::path()};
   return std::make_unique<InferenceSessionWithOnnxRuntime>(
       std::make_shared<OnnxEnvironment>(OnnxEnvironmentSettings{}), hash_reader,
       test_support::IdentityModelPath(), options);
@@ -122,7 +122,7 @@ TEST(InferenceSessionWithOnnxRuntime, FixesANamedDimensionWhenAsked) {
   InferenceSessionOptions options;
   options.set_execution_providers({"cpu"});
   options.fixed_dimensions()["batch"] = 2;
-  ModelFileHashReader hash_reader({});
+  ModelFileHashReader hash_reader{std::filesystem::path()};
   const InferenceSessionWithOnnxRuntime session(
       std::make_shared<OnnxEnvironment>(OnnxEnvironmentSettings{}), hash_reader,
       test_support::IdentityModelPath(), options);
@@ -188,7 +188,7 @@ static std::uintmax_t RunMatMulAddOnCoreMl(bool is_matmul_add_fusion) {
   options.set_execution_providers({"coreml", "cpu"});
   options.set_compiled_model_cache_directory(cache.path());
   options.set_is_coreml_matmul_add_fusion(is_matmul_add_fusion);
-  ModelFileHashReader hash_reader({});
+  ModelFileHashReader hash_reader{std::filesystem::path()};
   InferenceSessionWithOnnxRuntime session(
       std::make_shared<OnnxEnvironment>(OnnxEnvironmentSettings{}), hash_reader,
       test_support::MatMulAddModelPath(), options);
@@ -225,7 +225,7 @@ TEST(InferenceSessionWithOnnxRuntime, KeysTheCoreMlCacheByTheFixedDimensionsAndT
   const phase::test_support::ScopedTempDirectory cache("phase_coreml_cache_key");
   const std::shared_ptr<OnnxEnvironment> environment =
       std::make_shared<OnnxEnvironment>(OnnxEnvironmentSettings{});
-  ModelFileHashReader hash_reader({});
+  ModelFileHashReader hash_reader{std::filesystem::path()};
   std::vector<std::string> first_providers;
   for (const std::int64_t batch : {1, 2}) {
     InferenceSessionOptions options;
@@ -288,7 +288,7 @@ TEST(InferenceSessionWithOnnxRuntime, RejectsAMissingFileAndAnInvalidModel) {
   InferenceSessionOptions options;
   const std::shared_ptr<OnnxEnvironment> environment =
       std::make_shared<OnnxEnvironment>(OnnxEnvironmentSettings{});
-  ModelFileHashReader hash_reader({});
+  ModelFileHashReader hash_reader{std::filesystem::path()};
   EXPECT_THROW(
       InferenceSessionWithOnnxRuntime(environment, hash_reader, "/nonexistent/model.onnx", options),
       std::invalid_argument);

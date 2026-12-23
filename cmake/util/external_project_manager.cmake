@@ -244,30 +244,6 @@ function(RunExternalStep)
     endif()
 endfunction()
 
-# CMake refuses to configure a build tree made at another path (a moved checkout or build
-# directory) or with another generator; such a tree is deleted, and that external builds afresh.
-function(RemoveForeignBuildTree build_dir tool_args)
-    set(cache_file "${build_dir}/CMakeCache.txt")
-    if(NOT EXISTS "${cache_file}")
-        return()
-    endif()
-    file(STRINGS "${cache_file}" cache_dir_line REGEX "^CMAKE_CACHEFILE_DIR:INTERNAL=")
-    file(STRINGS "${cache_file}" generator_line REGEX "^CMAKE_GENERATOR:INTERNAL=")
-    string(REPLACE "CMAKE_CACHEFILE_DIR:INTERNAL=" "" cache_dir "${cache_dir_line}")
-    string(REPLACE "CMAKE_GENERATOR:INTERNAL=" "" generator "${generator_line}")
-    list(GET tool_args 1 expected_generator)
-    file(TO_CMAKE_PATH "${build_dir}" expected_cache_dir)
-    set(made_at "${cache_dir}")
-    if(WIN32)
-        string(TOLOWER "${cache_dir}" cache_dir)
-        string(TOLOWER "${expected_cache_dir}" expected_cache_dir)
-    endif()
-    if(NOT cache_dir STREQUAL expected_cache_dir OR NOT generator STREQUAL expected_generator)
-        message(STATUS "phase_reconstruction : ${build_dir} was made at ${made_at} with ${generator}; building it afresh")
-        file(REMOVE_RECURSE "${build_dir}")
-    endif()
-endfunction()
-
 function(ExecuteBuildProcess)
     set(options no_install)
     set(one_value_args external_name src_dir build_dir install_dir build_config source_key out_built)
@@ -316,11 +292,10 @@ function(ExecuteBuildProcess)
     endif()
 
     message(STATUS "phase_reconstruction : building ${parsed_args_external_name} (${parsed_args_build_config}); first builds of large externals take minutes")
-    file(REMOVE "${build_stamp}")
-    # A changed key configures from a fresh cache: initial values (CMAKE_<LANG>_FLAGS_INIT) apply only
-    # to a new cache.
-    file(REMOVE "${parsed_args_build_dir}/CMakeCache.txt")
-    RemoveForeignBuildTree("${parsed_args_build_dir}" "${forwarded_tool_args}")
+    # A changed key builds from an empty folder: initial values (CMAKE_<LANG>_FLAGS_INIT) apply only to
+    # a new cache, CMake refuses a tree made at another path or with another generator, and the linker
+    # refuses the LTO objects of another compiler version (oneTBB).
+    file(REMOVE_RECURSE "${parsed_args_build_dir}")
     file(MAKE_DIRECTORY "${parsed_args_build_dir}")
     set(initial_cache_file "${parsed_args_build_dir}/phase_initial_cache.cmake")
     file(WRITE "${initial_cache_file}" "${initial_cache}")

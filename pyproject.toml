@@ -2,7 +2,7 @@
 name = "phase-reconstruction-scripts"
 version = "0.1.0"
 description = "Scripts of phase_reconstruction: Depth Anything 3 Small ONNX packaging (run with uv run)."
-requires-python = ">=3.12"
+requires-python = "==3.12.*"  # torch 2.8.0 has no wheel for 3.14, onnx 1.17.0 none for 3.13
 dependencies = []
 
 [dependency-groups]
@@ -32,3 +32,13 @@ export = [
 
 [tool.uv]
 package = false
+
+# PyPI's Linux wheels of torch bring CUDA (3.9 GB); the export runs on the CPU.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }
+torchvision = { index = "pytorch-cpu", marker = "sys_platform == 'linux'" }

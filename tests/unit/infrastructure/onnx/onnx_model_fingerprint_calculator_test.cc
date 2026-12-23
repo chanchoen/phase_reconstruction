@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <string>
@@ -62,7 +63,7 @@ TEST(OnnxModelFingerprintCalculator, IsWhatTheSessionReportsWhicheverProvidersRu
   InferenceSessionOptions platform_default;
   const std::shared_ptr<OnnxEnvironment> environment =
       std::make_shared<OnnxEnvironment>(OnnxEnvironmentSettings{});
-  ModelFileHashReader hash_reader({});
+  ModelFileHashReader hash_reader{std::filesystem::path()};
   const InferenceSessionWithOnnxRuntime cpu_session(environment, hash_reader,
                                                     test_support::IdentityModelPath(), cpu_only);
   const InferenceSessionWithOnnxRuntime default_session(

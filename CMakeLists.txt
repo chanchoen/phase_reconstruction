@@ -199,9 +199,9 @@ if(PHASE_BUILD_CLI)
 endif()
 
 # =============================================================================
-# Runtime files (Windows: external DLLs next to the binaries; Apple: the Vulkan runtime of the
-# chosen driver, libMoltenVK.dylib or the loader and KosmicKrisp, which phase_reconstruction opens
-# itself).
+# Runtime files (Windows and Linux: the external shared libraries next to the binaries; Apple: the
+# Vulkan runtime of the chosen driver, libMoltenVK.dylib or the loader and KosmicKrisp, which
+# phase_reconstruction opens itself).
 # =============================================================================
 include(util/runtime_files)
 set_property(TARGET phase_base PROPERTY PHASE_RUNTIME_FILES "${project_external_runtime_files}")

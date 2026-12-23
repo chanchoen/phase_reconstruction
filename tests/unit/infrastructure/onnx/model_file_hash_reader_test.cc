@@ -84,7 +84,8 @@ TEST(ModelFileHashReader, RemembersAHashWithoutItsMemoFolder) {
 }
 
 TEST(ModelFileHashReader, ThrowsForAMissingFile) {
-  EXPECT_THROW(ModelFileHashReader({}).Read("/nonexistent/model.onnx"), std::runtime_error);
+  EXPECT_THROW(ModelFileHashReader(std::filesystem::path()).Read("/nonexistent/model.onnx"),
+               std::runtime_error);
 }
 
 }  // namespace phase::infrastructure::onnx

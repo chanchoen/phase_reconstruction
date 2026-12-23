@@ -25,8 +25,10 @@ include(util/external_project_manager)
 # NASM from the MSYS2 repository, pinned by URL and SHA-256 (ffmpeg/CMakeLists.txt runs configure in
 # that shell with --toolchain=msvc). macOS / Linux build tools (likewise not bundled): GNU make 4.4.1,
 # the same version, from the GNU release source pinned by URL and SHA-256, built with this build's
-# compiler and SDK before FFmpeg (ffmpeg/build_make.sh); the shell, diff and cmp are the OS's, and
-# arm64 needs no NASM. One Release build serves every engine configuration (C ABI).
+# compiler and SDK before FFmpeg (ffmpeg/build_make.sh); the shell, diff and cmp are the OS's. x86_64
+# also needs NASM: 2.16.03, the same version, from the NASM release source, pinned and built the same
+# way (ffmpeg/build_nasm.sh); arm64 needs none. One Release build serves every engine configuration
+# (C ABI).
 enable_language(C)
 
 set(PHASE_FFMPEG_VERSION 8.1.3)
@@ -83,10 +85,18 @@ else()
         url_hash        dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3
     )
     set(kFfmpegToolArgs "-DPHASE_FFMPEG_MAKE_SOURCE=${kProjectExternalRoot}/ffmpeg_make_src")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        PhaseDownloadBinaryPackage(
+            external_name   ffmpeg_nasm
+            url             "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz"
+            url_hash        1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148
+        )
+        list(APPEND kFfmpegToolArgs "-DPHASE_FFMPEG_NASM_SOURCE=${kProjectExternalRoot}/ffmpeg_nasm_src")
+    endif()
 endif()
 
 file(SHA256 "${kFfmpegRecipeDir}/patch.cmake" kFfmpegPatchHash)
-foreach(kFile CMakeLists.txt build_ffmpeg.sh build_make.sh)
+foreach(kFile CMakeLists.txt build_ffmpeg.sh build_make.sh build_nasm.sh)
     file(SHA256 "${kFfmpegRecipeDir}/${kFile}" kFileHash)
     string(APPEND kFfmpegPatchHash "-${kFileHash}")
 endforeach()
@@ -122,6 +132,10 @@ if(kPlatform STREQUAL "windows")
     file(GLOB kFfmpegRuntimeFiles "${kFfmpegRoot}/bin/*.dll")
 elseif(APPLE)
     file(GLOB kFfmpegRuntimeFiles "${kFfmpegRoot}/lib/lib*.dylib")
+else()
+    # Only the names the programs record (libavutil.so.60), not their full versions.
+    file(GLOB kFfmpegRuntimeFiles "${kFfmpegRoot}/lib/lib*.so.*")
+    list(FILTER kFfmpegRuntimeFiles INCLUDE REGEX "[.]so[.][0-9]+$")
 endif()
 
 set(project_external_includes

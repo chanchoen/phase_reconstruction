@@ -9,6 +9,9 @@ namespace phase::infrastructure::platform::posix {
 class EngineDirectoryReader {
  public:
   static std::optional<std::filesystem::path> Run();
+
+ private:
+  static constexpr const char* kProgramLink_ = "/proc/self/exe";
 };
 
 }  // namespace phase::infrastructure::platform::posix

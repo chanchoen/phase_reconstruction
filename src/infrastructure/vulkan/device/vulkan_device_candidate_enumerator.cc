@@ -25,11 +25,13 @@ std::vector<VkPhysicalDevice> VulkanDeviceCandidateEnumerator::PhysicalDevices(
     const VulkanDeviceHandles& handles) {
   const VulkanInstanceFunctions& functions = handles.instance_functions();
   std::uint32_t count = 0;
-  VulkanResultValidator::Run(
-      functions.vkEnumeratePhysicalDevices(handles.instance(), &count, nullptr),
-      "vkEnumeratePhysicalDevices");
+  VkResult result = functions.vkEnumeratePhysicalDevices(handles.instance(), &count, nullptr);
+  if (result == VK_ERROR_INITIALIZATION_FAILED) {
+    return {};
+  }
+  VulkanResultValidator::Run(result, "vkEnumeratePhysicalDevices");
   std::vector<VkPhysicalDevice> physical_devices(count);
-  const VkResult result =
+  result =
       functions.vkEnumeratePhysicalDevices(handles.instance(), &count, physical_devices.data());
   if (result != VK_INCOMPLETE) {
     VulkanResultValidator::Run(result, "vkEnumeratePhysicalDevices");

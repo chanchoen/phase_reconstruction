@@ -70,12 +70,13 @@ class HuggingFaceCheckpointInstaller:
     @staticmethod
     def _CachePath(pin: dict) -> pathlib.Path:
         """Where huggingface_hub keeps the pinned file: $HF_HUB_CACHE, else $HF_HOME/hub, else
-        ~/.cache/huggingface/hub."""
+        huggingface/hub in $XDG_CACHE_HOME or ~/.cache."""
         if os.environ.get("HF_HUB_CACHE"):
             cache = pathlib.Path(os.environ["HF_HUB_CACHE"])
         elif os.environ.get("HF_HOME"):
             cache = pathlib.Path(os.environ["HF_HOME"]) / "hub"
         else:
-            cache = pathlib.Path.home() / ".cache" / "huggingface" / "hub"
+            user_cache = os.environ.get("XDG_CACHE_HOME") or pathlib.Path.home() / ".cache"
+            cache = pathlib.Path(user_cache) / "huggingface" / "hub"
         folder = "models--" + pin["hf_repo"].replace("/", "--")
         return cache.expanduser() / folder / "snapshots" / pin["hf_revision"] / pin["file"]

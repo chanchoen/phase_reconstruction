@@ -2,11 +2,13 @@
 
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string_view>
 #include <system_error>
 #include <utility>
 
 #include "core/io/path/atomic_file_writer.h"
+#include "infrastructure/platform/current_platform.h"
 
 namespace phase::infrastructure::vulkan {
 
@@ -60,9 +62,9 @@ std::filesystem::path VulkanDevice::PipelineCachePath(const VulkanDeviceContext&
   if (name.empty()) {
     return {};
   }
-  std::error_code error;
-  const std::filesystem::path temporary = std::filesystem::temp_directory_path(error);
-  if (error || temporary.empty()) {
+  const std::optional<std::filesystem::path> user_cache =
+      platform::current::UserCacheDirectoryReader::Run();
+  if (!user_cache.has_value()) {
     return {};
   }
   static constexpr char kHexDigits[] = "0123456789abcdef";
@@ -71,7 +73,7 @@ std::filesystem::path VulkanDevice::PipelineCachePath(const VulkanDeviceContext&
     uuid.push_back(kHexDigits[byte >> kHexDigitBits_]);
     uuid.push_back(kHexDigits[byte & kHexDigitMask_]);
   }
-  return temporary / "phase_transition" / ("vulkan_pipeline_cache_" + name + "_" + uuid + ".bin");
+  return *user_cache / ("vulkan_pipeline_cache_" + name + "_" + uuid + ".bin");
 }
 
 std::vector<std::uint8_t> VulkanDevice::ReadPipelineCache(const std::filesystem::path& path) {

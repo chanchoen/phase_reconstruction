@@ -1,17 +1,25 @@
 #include "apps/cli/reconstruction_steps.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
 
 #include "apps/cli/capture_files.h"
-#include "apps/library/pose_solver.h"
+#include "apps/cli/sparse_mapper_with_track_recording.h"
+#include "apps/library/initialize_splats_use_case.h"
+#include "apps/library/optimize_gaussians_use_case.h"
+#include "apps/library/solve_poses_use_case.h"
+#include "apps/library/structure_from_motion_composer.h"
 #include "core/geometry/optimization/optimization_quality_settings_calculator.h"
 #include "core/geometry/registration/sparse_world_up_aligner.h"
 #include "core/geometry/splatting/gaussian_set_initializer_with_sfm_points.h"
 #include "core/geometry/subset_selection/holdout_view_splitter.h"
 #include "core/geometry/subset_selection/observed_point_row_calculator.h"
+#include "core/geometry/transform/rotation_converter.h"
 #include "core/io/path/atomic_file_writer.h"
 #include "core/io/path/path_text_converter.h"
 #include "core/io/path/text_path_converter.h"
@@ -109,13 +117,16 @@ SolvedDataset ReconstructionSteps::SolvePoses(const CliOptions& options,
   sfm_options.set_stored_images(images.stored_images());
   domain::sfm::SfmReconstruction tracks;
   sfm_options.set_view_image_cache(cache);
-  core::module::PoseSolveWithSfmResult solved = library::PoseSolver::Run(
-      frames.image_names(), sfm_options,
-      std::make_shared<infrastructure::progress::ProgressReporterWithStream>(&std::cout, "sfm"), {},
-      &tracks);
+  const library::StructureFromMotionPorts ports = library::StructureFromMotionComposer::Run();
+  core::module::PoseSolveWithSfmResult solved = library::SolvePosesUseCase::Run(
+      frames.image_names(), sfm_options, ports.feature_extractor(), ports.feature_matcher(),
+      std::make_shared<SparseMapperWithTrackRecording>(ports.sparse_mapper(), &tracks),
+      std::make_shared<infrastructure::progress::ProgressReporterWithStream>(&std::cout, "sfm"),
+      {});
   if (solved.is_stopped()) {
     throw std::runtime_error("Pose solving stopped.");
   }
+  MatchSolvedModel(*solved.model(), &tracks);
   CaptureFiles::WriteDatasetImages(images, image_root, tracks.image_names());
   const auto relative = image_root.lexically_relative(directory);
   if (!core::io::PoseModelBinaryWriter::Run(tracks, directory / "sfm" / "sparse") ||
@@ -134,6 +145,27 @@ SolvedDataset ReconstructionSteps::SolvePoses(const CliOptions& options,
   dataset.set_model(solved.model());
   dataset.loaded() = std::move(solved.loaded());
   return dataset;
+}
+
+void ReconstructionSteps::MatchSolvedModel(const domain::frame::SparseModel& model,
+                                           domain::sfm::SfmReconstruction* tracks) {
+  const domain::frame::SparseImage& image = model.images().front();
+  auto image_id =
+      std::find(tracks->image_ids().begin(), tracks->image_ids().end(), image.image_id());
+  const std::size_t image_index =
+      static_cast<std::size_t>(std::distance(tracks->image_ids().begin(), image_id));
+  const Eigen::Matrix3d solved_from_model =
+      tracks->rotations_camera_from_world().at(image_index).transpose() *
+      core::geometry::RotationConverter::ToMatrix(image.quaternion_camera_from_world());
+  for (auto& rotation : tracks->rotations_camera_from_world()) {
+    rotation = rotation * solved_from_model;
+  }
+  tracks->point_positions() = tracks->point_positions() * solved_from_model;
+  tracks->point_colors().setZero(tracks->point_positions().rows(), 3);
+  for (std::size_t row = 0; row < model.point_ids().size(); ++row) {
+    tracks->point_colors().row(static_cast<Eigen::Index>(model.point_ids()[row] - 1)) =
+        model.point_colors().row(static_cast<Eigen::Index>(row));
+  }
 }
 
 SolvedDataset ReconstructionSteps::ReadDataset(const std::filesystem::path& dataset_directory,
@@ -227,41 +259,19 @@ std::shared_ptr<const domain::frame::PointSet> ReconstructionSteps::EstimateDept
 domain::splat::GaussianSet ReconstructionSteps::InitializeSplats(
     const CliOptions& options, const SolvedDataset& dataset,
     const domain::geometry::PointCloud* dense, float spacing) {
-  const domain::frame::SparseModel& sparse = *dataset.model();
-  if (sparse.point_positions().rows() == 0) {
-    throw std::runtime_error("The sparse points are empty; there is nothing to start from.");
+  library::InitializedSplats initialized = library::InitializeSplatsUseCase::Run(
+      *dataset.model(), dense, spacing, options.point_budget());
+  if (initialized.dense_point_count().has_value()) {
+    std::cout << "  init: " << dataset.model()->point_positions().rows() << " SfM points + "
+              << *initialized.dense_point_count() << " dense points\n";
   }
-  std::optional<domain::frame::SparseModel> merged;
-  if (dense != nullptr && dense->size() > 0 && dense->has_colors() && spacing > 0.0f) {
-    merged = core::module::SparsePointCloudMergeCalculator::Run(sparse, *dense, spacing,
-                                                                options.point_budget());
-    std::cout << "  init: " << sparse.point_positions().rows() << " SfM points + "
-              << merged->point_positions().rows() - sparse.point_positions().rows()
-              << " dense points\n";
-  }
-  const auto& model = merged ? *merged : sparse;
-  const core::geometry::SfmPointInitialization initialization =
-      core::geometry::GaussianSetInitializerWithSfmPoints::Run(
-          model.point_positions(), model.point_colors(), model.point_errors(),
-          core::geometry::SfmPointInitializationOptions());
-  if (initialization.failure() != core::geometry::SfmPointInitializationFailure::kNone ||
-      initialization.gaussians() == nullptr) {
-    throw std::runtime_error("The start Gaussians could not be made from the points (code " +
-                             std::to_string(static_cast<int>(initialization.failure())) + ").");
-  }
-  return *initialization.gaussians();
+  return std::move(initialized.gaussians());
 }
 
 TrainedSplats ReconstructionSteps::OptimizeGaussians(
     const CliOptions& options, const domain::splat::GaussianSet& initial,
     const SolvedDataset& dataset, std::shared_ptr<core::cache::ViewImageCache> cache) {
-  infrastructure::splat::SplatRasterizerFactoryWithVulkan factory;
-  const std::shared_ptr<core::ports::SplatRasterizerBackend> rasterizer = factory.Create();
-  if (rasterizer == nullptr) {
-    throw std::runtime_error(
-        "No Vulkan device meets the training baseline (Vulkan 1.3 with 32-wide compute "
-        "subgroups).");
-  }
+  infrastructure::splat::SplatRasterizerFactoryWithVulkan rasterizer_factory;
   const std::vector<domain::frame::OptimizationView>& views = dataset.loaded().views();
   std::vector<domain::frame::OptimizationView> training = views;
   std::vector<domain::frame::OptimizationView> holdout;
@@ -281,23 +291,20 @@ TrainedSplats ReconstructionSteps::OptimizeGaussians(
       }
     }
   }
-  const domain::splat::OptimizationSettings settings =
-      core::geometry::OptimizationQualitySettingsCalculator::Run(
-          options.quality(), domain::splat::OptimizationSettings());
-  const std::shared_ptr<core::module::SceneOptimizationResult> optimized =
-      core::module::GaussianSceneOptimizer::Run(
-          initial, training, settings, rasterizer, cache, {},
+  const std::shared_ptr<const domain::splat::GaussianSet> gaussians =
+      library::OptimizeGaussiansUseCase::Run(
+          options.quality(), initial, training, rasterizer_factory, cache,
           std::make_shared<infrastructure::progress::ProgressReporterWithStream>(&std::cout,
-                                                                                 "train"));
-  if (optimized == nullptr ||
-      optimized->stop() != core::module::SceneOptimizationStop::kCompleted) {
-    throw std::runtime_error("Training stopped: " + (optimized == nullptr
-                                                         ? std::string("no result")
-                                                         : optimized->stop_message()));
+                                                                                 "train"),
+          {});
+  if (gaussians == nullptr) {
+    throw std::runtime_error("Training stopped.");
   }
   TrainedSplats trained;
-  trained.set_gaussians(optimized->gaussians());
+  trained.set_gaussians(*gaussians);
   if (!holdout.empty()) {
+    const std::shared_ptr<core::ports::SplatRasterizerBackend> rasterizer =
+        rasterizer_factory.Create();
     const std::shared_ptr<core::module::RenderQualityEvaluation> evaluation =
         core::module::RenderQualityEvaluator::Run(trained.gaussians(), holdout, *rasterizer,
                                                   *cache);

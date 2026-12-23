@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <random>
 #include <string>
 #include <system_error>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "core/io/path/path_text_converter.h"
+#include "infrastructure/platform/current_platform.h"
 #include "infrastructure/splat/preparation/splat_preparation_kernels.h"
 #include "infrastructure/vulkan/command/vulkan_frame_ring.h"
 #include "infrastructure/vulkan/pipeline/vulkan_compute_pipeline.h"
@@ -102,8 +104,13 @@ TEST(VulkanDevice, NamesItsPipelineCacheFileAfterTheDeviceUuid) {
   }
   const VulkanDeviceContext& context = device->context();
   EXPECT_TRUE(VulkanDevice::PipelineCachePath(context, "").empty());
+  const std::optional<std::filesystem::path> user_cache =
+      platform::current::UserCacheDirectoryReader::Run();
+  if (!user_cache.has_value()) {
+    GTEST_SKIP() << "the environment names no user cache folder";
+  }
   const std::filesystem::path expected =
-      std::filesystem::temp_directory_path() / "phase_transition" /
+      *user_cache /
       ("vulkan_pipeline_cache_viewport_" + HexText(context.device().device_uuid()) + ".bin");
   EXPECT_EQ(VulkanDevice::PipelineCachePath(context, "viewport"), expected);
   EXPECT_TRUE(device->pipeline_cache_path().empty());

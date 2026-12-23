@@ -2,11 +2,22 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <vector>
 
 #include "infrastructure/vulkan/vulkan_test_support.h"
 
 namespace phase::infrastructure::vulkan {
+
+static VKAPI_ATTR VkResult VKAPI_CALL FindNoDevice(VkInstance, std::uint32_t*, VkPhysicalDevice*) {
+  return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+TEST(VulkanDeviceCandidateEnumeratorTest, ADriverWithoutADeviceGivesNoCandidates) {
+  VulkanDeviceHandles handles;
+  handles.instance_functions().vkEnumeratePhysicalDevices = &FindNoDevice;
+  EXPECT_TRUE(VulkanDeviceCandidateEnumerator::Run(handles).empty());
+}
 
 TEST(VulkanDeviceCandidateEnumeratorTest, DescribesTheSelectedDeviceAsSuitable) {
   VulkanDeviceContext* context = vulkan::test_support::SharedVulkanContext();

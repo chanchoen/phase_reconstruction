@@ -8,8 +8,29 @@ find_package(Python3 COMPONENTS Interpreter)
 
 set(kUnitDir "${CMAKE_CURRENT_SOURCE_DIR}/unit")
 
-add_executable(phase_unit_test apps/point_cloud_reconstructor_test.cc)
-target_include_directories(phase_unit_test PRIVATE ${kIncludeDirs} ${kUnitDir})
+add_executable(phase_unit_test
+	apps/library/decode_images_use_case_test.cc
+	apps/library/decoded_image_test.cc
+	apps/library/depth_estimator_factory_composer_test.cc
+	apps/library/estimate_depth_use_case_test.cc
+	apps/library/gaussian_splat_reconstruction_orchestrator_test.cc
+	apps/library/gaussian_splat_reconstructor_test.cc
+	apps/library/image_sequence_source_frame_converter_test.cc
+	apps/library/initialize_splats_use_case_test.cc
+	apps/library/optimize_gaussians_use_case_test.cc
+	apps/library/point_cloud_reconstructor_test.cc
+	apps/library/progress_reporter_with_observer_test.cc
+	apps/library/reconstructed_gaussian_splats_converter_test.cc
+	apps/library/reconstructed_gaussian_splats_test.cc
+	apps/library/reconstructed_point_cloud_converter_test.cc
+	apps/library/reconstructed_point_cloud_test.cc
+	apps/library/solve_poses_use_case_test.cc
+	apps/library/structure_from_motion_composer_test.cc
+	apps/library/surface_reconstruction_orchestrator_test.cc
+	apps/library/video_frame_stream_with_image_sequence_test.cc
+	apps/library/video_keyframe_selector_test.cc
+)
+target_include_directories(phase_unit_test PRIVATE ${kIncludeDirs} ${kUnitDir} "${PROJECT_SOURCE_DIR}")
 target_include_directories(phase_unit_test SYSTEM PRIVATE ${project_external_includes} ${kGtestIncludeDir})
 target_compile_definitions(phase_unit_test PRIVATE ${kFeatureDefinitions})
 target_link_libraries(phase_unit_test PRIVATE
@@ -56,6 +77,13 @@ foreach(case download folder)
 			--test-command "${CMAKE_CTEST_COMMAND}" -C Release --output-on-failure)
 	set_tests_properties(phase_depth_model_${case} PROPERTIES LABELS "contract")
 endforeach()
+# A space and a comma in the path, which the copy command must survive with every generator.
+add_test(NAME phase_runtime_files
+	COMMAND "${CMAKE_CTEST_COMMAND}" -C Release --build-and-test
+		"${CMAKE_CURRENT_SOURCE_DIR}/cmake/runtime_files" "${CMAKE_CURRENT_BINARY_DIR}/runtime files, copied"
+		--build-generator "${CMAKE_GENERATOR}" --build-config Release
+		--test-command "${CMAKE_CTEST_COMMAND}" -C Release --output-on-failure)
+set_tests_properties(phase_runtime_files PROPERTIES LABELS "contract")
 add_test(NAME phase_depth_model_empty
 	COMMAND "${CMAKE_COMMAND}" -G "${CMAKE_GENERATOR}"
 		-S "${CMAKE_CURRENT_SOURCE_DIR}/cmake/depth_model"

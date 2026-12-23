@@ -5,6 +5,16 @@ PhaseSelectParentDependencies(
     out_targets  kPhaseParentTargets
 )
 
+# Checked before the first download, because the externals fail on these with unrelated messages.
+if("${CMAKE_SOURCE_DIR};${CMAKE_CURRENT_BINARY_DIR}" MATCHES " ")
+    message(FATAL_ERROR "phase_reconstruction : the source and build paths must not contain spaces (FFmpeg and GNU make refuse them): ${CMAKE_SOURCE_DIR}, ${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+foreach(kLanguage C CXX)
+    if(CMAKE_${kLanguage}_COMPILER_ARG1 MATCHES "^ *[^ -]")
+        message(FATAL_ERROR "phase_reconstruction : set CMAKE_${kLanguage}_COMPILER_LAUNCHER for a launcher such as ccache instead of a two-word compiler")
+    endif()
+endforeach()
+
 include(util/operating_system_manager)
 set(kProjectExternalRoot "${CMAKE_CURRENT_BINARY_DIR}/_deps")
 set(project_external_includes "")
@@ -46,4 +56,6 @@ if(APPLE)
 	endif()
 	include(external/fetch_content/${phase_apple_vulkan_driver})   # the macOS Vulkan runtime
 endif()
-include(external/fetch_content/ffmpeg)                # video decoding (LGPL 2.1 shared libraries)
+if(NOT "ffmpeg" IN_LIST kPhaseParentKeys)
+    include(external/fetch_content/ffmpeg)            # video decoding (LGPL 2.1 shared libraries)
+endif()

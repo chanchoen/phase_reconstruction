@@ -80,7 +80,7 @@ Start in the repository root. Use the same [build requirements](../README.md#req
 and [model packaging steps](../README.md#depth-model) as the CLI. The ONNX model used here
 has SHA-256 `c8ebc727827515ae27d511b9c735f2fb137090d40993b7f7e5117273d4d50de5`.
 The reporting scripts use Python 3.12. Rendering also requires FFmpeg with libx264
-and the Segoe UI and Consolas fonts on Windows.
+and the Segoe UI and Consolas fonts on Windows, or the DejaVu fonts (`fonts-dejavu-core`) on Linux.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -DPHASE_BUILD_CLI=ON

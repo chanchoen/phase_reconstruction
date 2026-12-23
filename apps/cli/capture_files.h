@@ -7,12 +7,13 @@
 #include <vector>
 
 #include "apps/cli/cli_options.h"
+#include "core/cache/view_image_cache.h"
 #include "core/module/reconstruction/pose_solve/sfm_image_reader.h"
 #include "domain/frame/capture_set.h"
+#include "domain/frame/sparse_model.h"
 
 namespace phase::apps::cli {
 
-// The capture keeps the input order and timing. The name index refers to the same cache entries.
 class CaptureFiles {
  public:
   static domain::frame::CaptureSet Read(const CliOptions& options,
@@ -29,6 +30,17 @@ class CaptureFiles {
                           const std::filesystem::path& directory);
   static std::filesystem::path FrameDirectory(const CliOptions& options,
                                               const std::filesystem::path& directory);
+
+ private:
+  static domain::frame::CaptureSet ReadPhotos(const std::filesystem::path& directory,
+                                              const domain::frame::SparseModel& model,
+                                              core::cache::ViewImageCache& cache);
+  static std::vector<std::filesystem::path> ListPhotos(const std::filesystem::path& directory,
+                                                       const domain::frame::SparseModel& model);
+  static domain::frame::CaptureSet ReadVideo(const CliOptions& options,
+                                             core::cache::ViewImageCache& cache);
+  static void WriteImage(const core::module::SfmImages& images, const std::string& source,
+                         const std::filesystem::path& path);
 };
 
 }  // namespace phase::apps::cli

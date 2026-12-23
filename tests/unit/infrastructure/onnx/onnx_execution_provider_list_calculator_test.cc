@@ -59,7 +59,7 @@ TEST(OnnxExecutionProviderListCalculator, EmptyRequestMeansThePlatformDefault) {
   EXPECT_EQ(platform_default, (std::vector<std::string>{"cpu"}));
   EXPECT_EQ(OnnxExecutionProviderListCalculator::Run(
                 {}, OnnxExecutionProviderListCalculatorTest::kCpuProviders_)
-                .resolved,
+                .resolved(),
             (std::vector<std::string>{"cpu"}));
 #endif
 }

@@ -6,6 +6,8 @@ set(kPhaseCliAdapters
 	${CMAKE_CURRENT_LIST_DIR}/cli_options_reader.cc
 	${CMAKE_CURRENT_LIST_DIR}/dense_point_ply_file.cc
 	${CMAKE_CURRENT_LIST_DIR}/reconstruction_steps.cc
+	${CMAKE_CURRENT_LIST_DIR}/sparse_mapper_with_track_recording.cc
+	${CMAKE_CURRENT_LIST_DIR}/video_frame_reader.cc
 )
 add_executable(phase_reconstruction
 	${CMAKE_CURRENT_LIST_DIR}/cli_app.cc

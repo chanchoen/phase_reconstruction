@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <clocale>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -60,6 +61,29 @@ TEST(PlyAsciiColumnReaderTest, RejectsTruncatedAndNonNumericData) {
                            "end_header\nabc\n",
                            {RequestOf("vertex", "x")})
                    .has_value());
+}
+
+TEST(PlyAsciiColumnReaderTest, ReadsSignsAndExponentsAndRejectsTrailingCharacters) {
+  const std::string header =
+      "ply\nformat ascii 1.0\nelement vertex 2\nproperty float x\nend_header\n";
+  const std::optional<PlyValueColumns> columns =
+      ReadColumns(header + "+1.25\n-2.5e-1\n", {RequestOf("vertex", "x")});
+  ASSERT_TRUE(columns.has_value());
+  EXPECT_EQ(columns->at("vertex.x"), (std::vector<double>{1.25, -0.25}));
+  EXPECT_FALSE(ReadColumns(header + "1.25x\n1\n", {RequestOf("vertex", "x")}).has_value());
+}
+
+TEST(PlyAsciiColumnReaderTest, IgnoresTheDecimalCommaOfTheProcessLocale) {
+  const std::string previous = std::setlocale(LC_NUMERIC, nullptr);
+  if (std::setlocale(LC_NUMERIC, "de_DE.UTF-8") == nullptr &&
+      std::setlocale(LC_NUMERIC, "de-DE") == nullptr) {
+    GTEST_SKIP() << "no locale with a decimal comma is installed";
+  }
+  const std::optional<PlyValueColumns> columns =
+      ReadColumns(TwoFacesText(), {RequestOf("vertex", "x")});
+  std::setlocale(LC_NUMERIC, previous.c_str());
+  ASSERT_TRUE(columns.has_value());
+  EXPECT_EQ(columns->at("vertex.x"), (std::vector<double>{0.5, 1.5, -2.0}));
 }
 
 TEST(PlyAsciiColumnReaderTest, AColumnRequestKeyJoinsElementAndProperty) {

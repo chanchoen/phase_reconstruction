@@ -116,6 +116,7 @@ class ViewImageCache {
   std::map<std::uint64_t, std::filesystem::path> spilled_;
   std::set<std::uint64_t> spilling_;
   std::set<std::uint64_t> dropped_while_spilling_;
+  std::set<std::uint64_t> unspillable_;
   std::shared_ptr<DroppedImages> dropped_ = std::make_shared<DroppedImages>();
   std::deque<Spill> spill_queue_;
   std::filesystem::path spill_directory_;
