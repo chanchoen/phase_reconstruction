@@ -1,6 +1,7 @@
 #ifndef PHASE_GAUSSIAN_SPLAT_RECONSTRUCTOR_H_
 #define PHASE_GAUSSIAN_SPLAT_RECONSTRUCTOR_H_
 
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <stop_token>
@@ -19,8 +20,11 @@ class GaussianSplatReconstructor {
 
   std::shared_ptr<const ReconstructedGaussianSplats> Run(const ImageSequence& images,
                                                          GaussianSplatQuality quality,
+                                                         std::size_t iterations_per_image,
                                                          ReconstructionObserver& observer,
                                                          std::stop_token stop_token) const;
+
+  static constexpr std::size_t kDefaultIterationsPerImage_ = 10;
 
  private:
   std::filesystem::path models_directory_;

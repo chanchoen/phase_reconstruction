@@ -54,9 +54,9 @@ TEST_F(GaussianSplatReconstructionOrchestratorTest, MakesNoRasterizerBeforeTheSu
   const test_support::FakeImageSequence images({"a"}, DecodeSmallImage);
   std::string failure;
   try {
-    GaussianSplatReconstructionOrchestrator::Run(ports_, depth_estimator_factory_,
-                                                 rasterizer_factory_, GaussianSplatQuality::kDraft,
-                                                 images, observer_, {});
+    GaussianSplatReconstructionOrchestrator::Run(
+        ports_, depth_estimator_factory_, rasterizer_factory_, GaussianSplatQuality::kDraft,
+        GaussianSplatReconstructor::kDefaultIterationsPerImage_, images, observer_, {});
   } catch (const std::runtime_error& error) {
     failure = error.what();
   }
@@ -68,10 +68,12 @@ TEST_F(GaussianSplatReconstructionOrchestratorTest, GivesNothingWhenStopped) {
   std::stop_source stop;
   stop.request_stop();
   const test_support::FakeImageSequence images({"a", "b"}, DecodeSmallImage);
-  EXPECT_EQ(GaussianSplatReconstructionOrchestrator::Run(
-                ports_, depth_estimator_factory_, rasterizer_factory_,
-                GaussianSplatQuality::kStandard, images, observer_, stop.get_token()),
-            nullptr);
+  EXPECT_EQ(
+      GaussianSplatReconstructionOrchestrator::Run(
+          ports_, depth_estimator_factory_, rasterizer_factory_, GaussianSplatQuality::kStandard,
+          GaussianSplatReconstructor::kDefaultIterationsPerImage_, images, observer_,
+          stop.get_token()),
+      nullptr);
   EXPECT_EQ(images.decode_count(), 0u);
   EXPECT_EQ(rasterizer_factory_.create_count(), 0);
 }

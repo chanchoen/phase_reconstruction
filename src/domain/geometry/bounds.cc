@@ -23,6 +23,14 @@ float Bounds::Radius() const {
   return 0.5f * Extent().norm();
 }
 
+Eigen::Vector3f Bounds::Corner(int corner) const {
+  Eigen::Vector3f point;
+  for (int axis = 0; axis < 3; ++axis) {
+    point(axis) = (corner & (1 << axis)) != 0 ? max_(axis) : min_(axis);
+  }
+  return point;
+}
+
 const Eigen::Vector3f& Bounds::min() const {
   return min_;
 }

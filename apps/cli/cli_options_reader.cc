@@ -151,6 +151,13 @@ bool CliOptionsReader::ReadOption(const std::string& name, const std::string& va
       *error = "--quality is draft, standard or high";
       return false;
     }
+  } else if (name == "--iterations-per-image") {
+    if (!ReadNumber(name, value, &number, error) || number < 1.0 ||
+        number > std::numeric_limits<int>::max() || std::trunc(number) != number) {
+      *error = "--iterations-per-image must be 1 or more";
+      return false;
+    }
+    options->set_iterations_per_image(static_cast<int>(number));
   } else if (name == "--holdout") {
     if (!ReadNumber(name, value, &number, error) || number < 0.0 || number == 1.0 ||
         number > std::numeric_limits<int>::max() || std::trunc(number) != number) {
@@ -230,8 +237,10 @@ std::string CliOptionsReader::UsageText() {
          "200000)\n"
          "  --no-depth                train from the SfM points only\n"
          "  --init FILE.ply           train: dense points written by the depth command\n"
-         "  --quality Q               draft | standard | high (default standard): 3000, 5000 or\n"
-         "                            10000 iterations, more in proportion above 250 images\n"
+         "  --quality Q               draft | standard | high (default standard): at least 3000,\n"
+         "                            5000 or 10000 iterations\n"
+         "  --iterations-per-image N  iterations for each training image (default 10); the run is\n"
+         "                            N times the images, never shorter than the quality's least\n"
          "  --holdout K               hold out every K-th view for PSNR/SSIM (default 8; 0 = "
          "none)\n";
 }

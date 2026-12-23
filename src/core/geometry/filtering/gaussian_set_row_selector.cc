@@ -23,15 +23,6 @@ domain::splat::GaussianSet GaussianSetRowSelector::Select(
   return selected;
 }
 
-domain::splat::GaussianSet GaussianSetRowSelector::SelectInstance(
-    const domain::splat::GaussianSetInstance& instance) {
-  if (instance.source() == nullptr || instance.rows() == nullptr) {
-    throw std::invalid_argument("The Gaussian set instance has no source or no rows.");
-  }
-  return Select(*instance.source(),
-                std::vector<Eigen::Index>(instance.rows()->begin(), instance.rows()->end()));
-}
-
 std::shared_ptr<const domain::splat::GaussianSet> GaussianSetRowSelector::SelectShared(
     const std::shared_ptr<const domain::splat::GaussianSet>& gaussians,
     const std::shared_ptr<const std::vector<int>>& rows) {

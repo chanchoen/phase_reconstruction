@@ -7,11 +7,14 @@ namespace phase::domain::geometry {
 
 class Bounds {
  public:
+  static constexpr int kCornerCount_ = 8;
+
   bool IsValid() const;
   Eigen::Vector3f Center() const;
   Eigen::Vector3f Extent() const;
   float Volume() const;
   float Radius() const;
+  Eigen::Vector3f Corner(int corner) const;
 
   const Eigen::Vector3f& min() const;
   Eigen::Vector3f& min();

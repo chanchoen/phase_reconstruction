@@ -12,7 +12,8 @@
 namespace phase::apps::library {
 
 std::shared_ptr<const domain::splat::GaussianSet> OptimizeGaussiansUseCase::Run(
-    domain::splat::OptimizationQuality quality, const domain::splat::GaussianSet& initial,
+    domain::splat::OptimizationQuality quality, std::size_t iterations_per_view,
+    const domain::splat::GaussianSet& initial,
     const std::vector<domain::frame::OptimizationView>& views,
     core::ports::SplatRasterizerFactory& rasterizer_factory,
     std::shared_ptr<core::cache::ViewImageCache> view_image_cache,
@@ -24,7 +25,7 @@ std::shared_ptr<const domain::splat::GaussianSet> OptimizeGaussiansUseCase::Run(
   }
   const domain::splat::OptimizationSettings settings =
       core::geometry::OptimizationQualitySettingsCalculator::Run(
-          quality, views.size(), domain::splat::OptimizationSettings());
+          quality, views.size(), iterations_per_view, domain::splat::OptimizationSettings());
   const std::shared_ptr<core::module::SceneOptimizationResult> optimized =
       core::module::GaussianSceneOptimizer::Run(initial, views, settings, rasterizer,
                                                 std::move(view_image_cache), stop_token,

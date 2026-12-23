@@ -67,4 +67,15 @@ TEST(BoundsTest, RadiusIsHalfTheDiagonal) {
   EXPECT_EQ(Bounds{}.Radius(), 0.0f);
 }
 
+TEST(BoundsTest, ACornersBitsPickTheHighSideOfEachAxis) {
+  Bounds bounds;
+  bounds.set_min(Eigen::Vector3f(-1.0f, -2.0f, -3.0f));
+  bounds.set_max(Eigen::Vector3f(4.0f, 5.0f, 6.0f));
+  EXPECT_EQ(bounds.Corner(0), bounds.min());
+  EXPECT_EQ(bounds.Corner(1), Eigen::Vector3f(4.0f, -2.0f, -3.0f));
+  EXPECT_EQ(bounds.Corner(2), Eigen::Vector3f(-1.0f, 5.0f, -3.0f));
+  EXPECT_EQ(bounds.Corner(4), Eigen::Vector3f(-1.0f, -2.0f, 6.0f));
+  EXPECT_EQ(bounds.Corner(Bounds::kCornerCount_ - 1), bounds.max());
+}
+
 }  // namespace phase::domain::geometry

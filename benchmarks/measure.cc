@@ -92,7 +92,9 @@ void Run(const CliOptions& options) {
   Metric("init_s", Seconds(init));
   Metric("initial", gaussians.size());
   const auto settings = core::geometry::OptimizationQualitySettingsCalculator::Run(
-      options.quality(), training.loaded().views().size(), domain::splat::OptimizationSettings());
+      options.quality(), training.loaded().views().size(),
+      static_cast<std::size_t>(options.iterations_per_image()),
+      domain::splat::OptimizationSettings());
   Metric("iterations", settings.max_iterations());
   infrastructure::splat::SplatRasterizerFactoryWithVulkan factory;
   auto rasterizer = factory.Create();

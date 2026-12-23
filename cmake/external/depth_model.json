@@ -6,6 +6,10 @@
     "int8-weights": {
       "url": "https://github.com/chanchoen/phase_reconstruction/releases/download/models-depth-anything-3-small-v1/depth_anything_3_small_int8-weights.zip",
       "sha256": "94b120fd3d0e62a1ec61bb2c2d589337f86c16f797621ffc4adbd2e91689cf2d"
+    },
+    "int8-qdq": {
+      "url": "https://github.com/chanchoen/phase_reconstruction/releases/download/models-depth-anything-3-small-v1/depth_anything_3_small_int8-qdq.zip",
+      "sha256": "5b17ef0d264fefefd1dc5af2abc53a58f8d406b552265c501d045eb4ace30edd"
     }
   }
 }

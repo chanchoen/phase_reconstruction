@@ -8,7 +8,6 @@
 
 #include "domain/geometry/region_of_interest.h"
 #include "domain/splat/gaussian_set.h"
-#include "domain/splat/gaussian_set_instance.h"
 
 namespace phase::core::geometry {
 
@@ -16,8 +15,6 @@ class GaussianSetRowSelector {
  public:
   static domain::splat::GaussianSet Select(const domain::splat::GaussianSet& gaussians,
                                            const std::vector<Eigen::Index>& rows);
-  static domain::splat::GaussianSet SelectInstance(
-      const domain::splat::GaussianSetInstance& instance);
   static std::shared_ptr<const domain::splat::GaussianSet> SelectShared(
       const std::shared_ptr<const domain::splat::GaussianSet>& gaussians,
       const std::shared_ptr<const std::vector<int>>& rows);

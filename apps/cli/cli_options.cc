@@ -130,6 +130,14 @@ void CliOptions::set_quality(domain::splat::OptimizationQuality quality) {
   quality_ = quality;
 }
 
+int CliOptions::iterations_per_image() const {
+  return iterations_per_image_;
+}
+
+void CliOptions::set_iterations_per_image(int iterations_per_image) {
+  iterations_per_image_ = iterations_per_image;
+}
+
 int CliOptions::holdout_every_nth() const {
   return holdout_every_nth_;
 }

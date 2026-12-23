@@ -172,7 +172,7 @@ model beside `my_app`. It downloads the package of
 | Platform | Precision | Package |
 |---|---|---|
 | Windows, Linux | `int8-weights` | published |
-| macOS | `int8-qdq` (for CoreML) | not published yet; the function runs the export below (needs uv) |
+| macOS | `int8-qdq` (for CoreML) | published |
 
 For a build without network access, pass `-DPHASE_DEPTH_MODEL_DIR=<folder>` with a folder that holds
 `manifest.json` and `depth_anything_3_small.onnx`.
@@ -226,10 +226,10 @@ phase_reconstruction train   --dataset work/dataset --init work/dense_points.ply
   A smaller positive integer lowers the limit. The default sampling rate remains 10 fps.
 - `--matcher auto` now uses sequential matching at every image count. Select
   `--matcher exhaustive` explicitly for all pairs.
-- Training runs 3,000 (`draft`), 5,000 (`standard`) or 10,000 (`high`) iterations for up to 250
-  training images. Above that the run grows in proportion, so that every image is still visited
-  about 12, 20 or 40 times: 1,000 images train for 12,000, 20,000 or 40,000 iterations. Training
-  ends early only when it is stopped or runs out of memory; no quality target ends it.
+- Training runs `--iterations-per-image` times the number of training images (10 by default)
+  and never less than 3,000 (`draft`), 5,000 (`standard`) or 10,000 (`high`) iterations: 185
+  images train for 5,000 iterations at `standard`, 1,000 images for 10,000. Training ends early
+  only when it is stopped or runs out of memory; no quality target ends it.
 - `run` shares one image cache across the stages. The cache can spill to temporary storage
   (on Linux, set `TMPDIR` to a folder on disk where `/tmp` is kept in memory).
   Frame selection preserves the original video indices and timestamps. `extract` writes JPEG
@@ -371,6 +371,7 @@ int main(int argc, char** argv) {
   const domain::splat::OptimizationSettings settings =
       core::geometry::OptimizationQualitySettingsCalculator::Run(
           domain::splat::OptimizationQuality::kStandard, solved.loaded().views().size(),
+          core::geometry::OptimizationQualitySettingsCalculator::kDefaultIterationsPerView_,
           domain::splat::OptimizationSettings());
   const auto trained = core::module::GaussianSceneOptimizer::Run(
       *start.gaussians(), solved.loaded().views(), settings, rasterizer, cache, {},
@@ -519,7 +520,9 @@ and returns them in memory instead of writing a PLY file:
 
 const phase::GaussianSplatReconstructor reconstructor(program_directory / "models");
 const auto splats =
-    reconstructor.Run(images, phase::GaussianSplatQuality::kStandard, observer, stop_token);
+    reconstructor.Run(images, phase::GaussianSplatQuality::kStandard,
+                      phase::GaussianSplatReconstructor::kDefaultIterationsPerImage_, observer,
+                      stop_token);
 ```
 
 It trains on every image; the qualities are those of `--quality`. A

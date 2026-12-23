@@ -1,6 +1,7 @@
 #ifndef APPS_LIBRARY_OPTIMIZE_GAUSSIANS_USE_CASE_H_
 #define APPS_LIBRARY_OPTIMIZE_GAUSSIANS_USE_CASE_H_
 
+#include <cstddef>
 #include <memory>
 #include <stop_token>
 #include <vector>
@@ -17,7 +18,8 @@ namespace phase::apps::library {
 class OptimizeGaussiansUseCase {
  public:
   static std::shared_ptr<const domain::splat::GaussianSet> Run(
-      domain::splat::OptimizationQuality quality, const domain::splat::GaussianSet& initial,
+      domain::splat::OptimizationQuality quality, std::size_t iterations_per_view,
+      const domain::splat::GaussianSet& initial,
       const std::vector<domain::frame::OptimizationView>& views,
       core::ports::SplatRasterizerFactory& rasterizer_factory,
       std::shared_ptr<core::cache::ViewImageCache> view_image_cache,

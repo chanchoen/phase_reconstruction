@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <string>
 
+#include "core/geometry/optimization/optimization_quality_settings_calculator.h"
 #include "core/module/reconstruction/depth_estimation/depth_surface_point_flow.h"
 #include "core/module/reconstruction/depth_estimation/sparse_point_cloud_merge_calculator.h"
 #include "core/module/reconstruction/pose_solve/feature_matching_flow.h"
@@ -54,6 +55,8 @@ class CliOptions {
   void set_estimates_depth(bool estimates_depth);
   domain::splat::OptimizationQuality quality() const;
   void set_quality(domain::splat::OptimizationQuality quality);
+  int iterations_per_image() const;
+  void set_iterations_per_image(int iterations_per_image);
   int holdout_every_nth() const;
   void set_holdout_every_nth(int holdout_every_nth);
 
@@ -64,6 +67,8 @@ class CliOptions {
       core::module::DepthSurfacePointOptions::kDefaultPointSpacing_;
   static constexpr int kDefaultPointBudget_ =
       core::module::SparsePointCloudMergeCalculator::kDefaultPointBudget_;
+  static constexpr int kDefaultIterationsPerImage_ = static_cast<int>(
+      core::geometry::OptimizationQualitySettingsCalculator::kDefaultIterationsPerView_);
   static constexpr int kDefaultHoldoutEveryNth_ = 8;
 
  private:
@@ -83,6 +88,7 @@ class CliOptions {
   int point_budget_ = kDefaultPointBudget_;
   bool estimates_depth_ = true;
   domain::splat::OptimizationQuality quality_ = domain::splat::OptimizationQuality::kStandard;
+  int iterations_per_image_ = kDefaultIterationsPerImage_;
   int holdout_every_nth_ = kDefaultHoldoutEveryNth_;
 };
 

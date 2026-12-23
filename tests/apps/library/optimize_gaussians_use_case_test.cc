@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/cache/view_image_cache.h"
+#include "core/geometry/optimization/optimization_quality_settings_calculator.h"
 #include "core/ports/common/null_progress_reporter.h"
 #include "core/ports/reconstruction/splat_rasterizer_backend.h"
 
@@ -23,9 +24,10 @@ TEST(OptimizeGaussiansUseCaseTest, SaysThatNoDeviceMeetsTheTrainingBaseline) {
   std::string failure;
   try {
     OptimizeGaussiansUseCase::Run(
-        domain::splat::OptimizationQuality::kDraft, domain::splat::GaussianSet(),
-        std::vector<domain::frame::OptimizationView>(), rasterizer_factory,
-        std::make_shared<core::cache::ViewImageCache>(1 << 20),
+        domain::splat::OptimizationQuality::kDraft,
+        core::geometry::OptimizationQualitySettingsCalculator::kDefaultIterationsPerView_,
+        domain::splat::GaussianSet(), std::vector<domain::frame::OptimizationView>(),
+        rasterizer_factory, std::make_shared<core::cache::ViewImageCache>(1 << 20),
         std::make_shared<core::ports::NullProgressReporter>(), {});
   } catch (const std::runtime_error& error) {
     failure = error.what();

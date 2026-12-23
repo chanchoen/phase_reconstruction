@@ -11,26 +11,27 @@ class OptimizationQualitySettingsCalculator {
  public:
   static domain::splat::OptimizationSettings Run(
       domain::splat::OptimizationQuality quality, std::size_t view_count,
-      const domain::splat::OptimizationSettings& settings);
+      std::size_t iterations_per_view, const domain::splat::OptimizationSettings& settings);
 
-  static constexpr std::size_t kReferenceViewCount_ = 250;
+  static constexpr std::size_t kDefaultIterationsPerView_ = 10;
 
  private:
   struct OptimizationQualityPreset {
-    int max_iterations = 0;
+    std::size_t min_iterations = 0;
     int max_gaussian_count = 0;
     int max_sh_degree = 0;
   };
 
   static OptimizationQualityPreset CalculatePreset(domain::splat::OptimizationQuality quality);
-  static int CalculateIterations(int preset_iterations, std::size_t view_count);
+  static int CalculateIterations(std::size_t min_iterations, std::size_t view_count,
+                                 std::size_t iterations_per_view);
 
-  static constexpr int kDraftIterations_ = 3000;
+  static constexpr std::size_t kDraftMinIterations_ = 3000;
   static constexpr int kDraftGaussianCount_ = 500000;
   static constexpr int kDraftShDegree_ = 2;
-  static constexpr int kStandardIterations_ = 5000;
+  static constexpr std::size_t kStandardMinIterations_ = 5000;
   static constexpr int kStandardGaussianCount_ = 1000000;
-  static constexpr int kHighIterations_ = 10000;
+  static constexpr std::size_t kHighMinIterations_ = 10000;
   static constexpr int kHighGaussianCount_ = 2000000;
 };
 

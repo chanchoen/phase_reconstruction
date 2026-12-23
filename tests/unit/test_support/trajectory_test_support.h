@@ -16,9 +16,25 @@
 
 #include "wrapped_external/eigen_dense_include.h"
 
+#include "domain/frame/camera_trajectory.h"
 #include "test_support/scoped_temp_directory.h"
 
 namespace phase::core::io::test_support {
+
+inline Eigen::Matrix4d RecordedPose(const Eigen::Matrix4d& world_from_camera,
+                                    domain::frame::TrajectoryAxes camera_axes,
+                                    domain::frame::TrajectoryWorldUp world_up) {
+  Eigen::Matrix4d recorded = world_from_camera;
+  if (world_up == domain::frame::TrajectoryWorldUp::kYUp) {
+    recorded.row(1) = world_from_camera.row(2);
+    recorded.row(2) = -world_from_camera.row(1);
+  }
+  if (camera_axes == domain::frame::TrajectoryAxes::kOpenGl) {
+    recorded.col(1) *= -1.0;
+    recorded.col(2) *= -1.0;
+  }
+  return recorded;
+}
 
 using ScopedTrajectoryDirectory = ::phase::test_support::ScopedTempDirectory;
 

@@ -16,7 +16,8 @@ std::shared_ptr<const ReconstructedGaussianSplats> GaussianSplatReconstructionOr
     const StructureFromMotionPorts& structure_from_motion_ports,
     core::ports::DepthEstimatorFactory& depth_estimator_factory,
     core::ports::SplatRasterizerFactory& rasterizer_factory, GaussianSplatQuality quality,
-    const ImageSequence& images, ReconstructionObserver& observer, std::stop_token stop_token) {
+    std::size_t iterations_per_image, const ImageSequence& images, ReconstructionObserver& observer,
+    std::stop_token stop_token) {
   const std::optional<ReconstructedSurface> surface = SurfaceReconstructionOrchestrator::Run(
       structure_from_motion_ports, depth_estimator_factory, images, observer, stop_token);
   if (!surface.has_value()) {
@@ -27,8 +28,8 @@ std::shared_ptr<const ReconstructedGaussianSplats> GaussianSplatReconstructionOr
       surface->surface_points().point_views()->spacing(),
       core::module::SparsePointCloudMergeCalculator::kDefaultPointBudget_);
   const std::shared_ptr<const domain::splat::GaussianSet> gaussians = OptimizeGaussiansUseCase::Run(
-      ConvertQuality(quality), initialized.gaussians(), surface->solved().loaded().views(),
-      rasterizer_factory, surface->view_image_cache(),
+      ConvertQuality(quality), iterations_per_image, initialized.gaussians(),
+      surface->solved().loaded().views(), rasterizer_factory, surface->view_image_cache(),
       std::make_shared<ProgressReporterWithObserver>(observer,
                                                      ReconstructionStage::kOptimizeGaussians),
       stop_token);

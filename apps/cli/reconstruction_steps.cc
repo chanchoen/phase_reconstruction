@@ -293,7 +293,8 @@ TrainedSplats ReconstructionSteps::OptimizeGaussians(
   }
   const std::shared_ptr<const domain::splat::GaussianSet> gaussians =
       library::OptimizeGaussiansUseCase::Run(
-          options.quality(), initial, training, rasterizer_factory, cache,
+          options.quality(), static_cast<std::size_t>(options.iterations_per_image()), initial,
+          training, rasterizer_factory, cache,
           std::make_shared<infrastructure::progress::ProgressReporterWithStream>(&std::cout,
                                                                                  "train"),
           {});

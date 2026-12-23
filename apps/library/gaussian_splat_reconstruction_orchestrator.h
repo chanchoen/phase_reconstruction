@@ -21,7 +21,8 @@ class GaussianSplatReconstructionOrchestrator {
       const StructureFromMotionPorts& structure_from_motion_ports,
       core::ports::DepthEstimatorFactory& depth_estimator_factory,
       core::ports::SplatRasterizerFactory& rasterizer_factory, GaussianSplatQuality quality,
-      const ImageSequence& images, ReconstructionObserver& observer, std::stop_token stop_token);
+      std::size_t iterations_per_image, const ImageSequence& images,
+      ReconstructionObserver& observer, std::stop_token stop_token);
 
  private:
   static domain::splat::OptimizationQuality ConvertQuality(GaussianSplatQuality quality);

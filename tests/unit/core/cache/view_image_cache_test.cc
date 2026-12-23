@@ -162,8 +162,8 @@ static domain::frame::ViewImageSource OrientedAs(int orientation) {
   return description;
 }
 
-static bool WaitForSpills(ViewImageCache& cache, std::size_t count,
-                          std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+static bool WaitForSpillsWithin(ViewImageCache& cache, std::size_t count,
+                                std::chrono::milliseconds timeout) {
   const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + timeout;
   while (cache.spilled_count() < count) {
     if (std::chrono::steady_clock::now() > deadline) {
@@ -172,6 +172,10 @@ static bool WaitForSpills(ViewImageCache& cache, std::size_t count,
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   return true;
+}
+
+static bool WaitForSpills(ViewImageCache& cache, std::size_t count) {
+  return WaitForSpillsWithin(cache, count, std::chrono::seconds(10));
 }
 
 TEST(ViewImageCache, AnAdoptedImageStaysInMemoryWithinTheBudget) {
@@ -220,7 +224,7 @@ TEST(ViewImageCache, ImagesThatCannotBeSpilledStayInMemory) {
     sources.push_back(
         cache.Adopt(std::make_shared<const domain::frame::RgbImage>(MakeCodes(64, 32, index)), {}));
   }
-  EXPECT_FALSE(WaitForSpills(cache, 1, std::chrono::milliseconds(200)));
+  EXPECT_FALSE(WaitForSpillsWithin(cache, 1, std::chrono::milliseconds(200)));
   for (const auto& source : sources) {
     EXPECT_NE(cache.Read(source), nullptr);
   }
@@ -284,9 +288,10 @@ TEST(ViewImageCache, RemovesTheSpillFolderItMadeWhenItEnds) {
     ASSERT_TRUE(WaitForSpills(cache, 1));
     spill = cache.spill_directory();
     EXPECT_TRUE(std::filesystem::is_directory(spill));
-#if !defined(_WIN32)
-    EXPECT_EQ(std::filesystem::status(spill).permissions(), std::filesystem::perms::owner_all);
-#endif
+    const ScopedTempDirectory owner_only;
+    std::filesystem::permissions(owner_only.path(), std::filesystem::perms::owner_all);
+    EXPECT_EQ(std::filesystem::status(spill).permissions(),
+              std::filesystem::status(owner_only.path()).permissions());
   }
   EXPECT_FALSE(std::filesystem::exists(spill));
 }

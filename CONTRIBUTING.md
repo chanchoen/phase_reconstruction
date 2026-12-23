@@ -4,9 +4,11 @@
 
 `src/`, `tests/unit/`, `python/` and the generated files under `cmake/generated/` are exported
 from the maintainer's main code base, where the same code runs inside a larger application.
-`export_manifest.json` lists every exported file. A change to those files is applied there
-first and arrives here with the next export, so pull requests that touch them are ported by
-hand and may come back in a slightly different form.
+`export_manifest.json` lists every exported file with the hash of what the export last produced.
+A change made here to one of those files stays: the next export keeps the file when the main code
+base did not change it, merges the two changes when both did, and reports a conflict without
+overwriting when they overlap. Changes worth having on both sides are still ported to the main
+code base by hand and may come back in a slightly different form.
 
 Files this repository owns directly: `CMakeLists.txt`, `src/libraries.cmake`,
 `tests/CMakeLists.txt`, `cmake/` (except `cmake/generated/`), `apps/`, `include/`,
