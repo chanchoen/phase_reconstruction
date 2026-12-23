@@ -24,7 +24,7 @@ class PointCloudReconstructorTest : public ::testing::Test {
 
   std::string FailureOf(const ImageSequence& images) {
     try {
-      reconstructor_.Run(images, observer_, {});
+      reconstructor_.Run(images, ImageOrder::kInSequence, observer_, {});
     } catch (const std::runtime_error& error) {
       return error.what();
     }

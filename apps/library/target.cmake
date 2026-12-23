@@ -18,6 +18,7 @@ add_library(phase_point_cloud STATIC
 	${CMAKE_CURRENT_LIST_DIR}/reconstructed_gaussian_splats_converter.cc
 	${CMAKE_CURRENT_LIST_DIR}/reconstructed_point_cloud.cc
 	${CMAKE_CURRENT_LIST_DIR}/reconstructed_point_cloud_converter.cc
+	${CMAKE_CURRENT_LIST_DIR}/sfm_matcher_choice_calculator.cc
 	${CMAKE_CURRENT_LIST_DIR}/solve_poses_use_case.cc
 	${CMAKE_CURRENT_LIST_DIR}/structure_from_motion_composer.cc
 	${CMAKE_CURRENT_LIST_DIR}/surface_reconstruction_orchestrator.cc

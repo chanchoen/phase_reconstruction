@@ -31,7 +31,7 @@ TEST(ViewGraphPairGeometryCalculatorTest, KeepsTheInlierMatchesAndTheirGeometry)
   test_support::TwoViewPoints points = test_support::MakeTwoViewPoints(120, false, 61);
   test_support::ReplaceWithOutliers(100, 62, &points);
   const std::vector<domain::sfm::ViewGraphPair> pairs =
-      ViewGraphPairGeometryCalculator::Run(GraphOf(points, 120));
+      ViewGraphPairGeometryCalculator::Run(GraphOf(points, 120), 0, 1);
 
   const domain::sfm::ViewGraphPair& pair = pairs[0];
   EXPECT_TRUE(pair.is_valid());
@@ -45,12 +45,41 @@ TEST(ViewGraphPairGeometryCalculatorTest, KeepsTheInlierMatchesAndTheirGeometry)
 TEST(ViewGraphPairGeometryCalculatorTest, MarksAPairWithTooFewMatchesDegenerate) {
   const test_support::TwoViewPoints points = test_support::MakeTwoViewPoints(40, false, 71);
   const std::vector<domain::sfm::ViewGraphPair> pairs =
-      ViewGraphPairGeometryCalculator::Run(GraphOf(points, 10));
+      ViewGraphPairGeometryCalculator::Run(GraphOf(points, 10), 0, 1);
 
   const domain::sfm::ViewGraphPair& pair = pairs[0];
   EXPECT_FALSE(pair.is_valid());
   EXPECT_EQ(pair.configuration(), domain::sfm::TwoViewConfiguration::kDegenerate);
   EXPECT_EQ(pair.matches().rows(), 0);
+}
+
+TEST(ViewGraphPairGeometryCalculatorTest, VerifiesARangeOfPairsAsItVerifiesAllOfThem) {
+  test_support::TwoViewPoints points = test_support::MakeTwoViewPoints(120, false, 61);
+  test_support::ReplaceWithOutliers(100, 62, &points);
+  domain::sfm::ViewGraph graph = GraphOf(points, 120);
+  graph.pairs().push_back(graph.pairs()[0]);
+  graph.pairs().push_back(graph.pairs()[0]);
+  const std::vector<domain::sfm::ViewGraphPair> all =
+      ViewGraphPairGeometryCalculator::Run(graph, 0, 3);
+  const std::vector<domain::sfm::ViewGraphPair> last =
+      ViewGraphPairGeometryCalculator::Run(graph, 2, 1);
+
+  ASSERT_EQ(all.size(), 3u);
+  ASSERT_EQ(last.size(), 1u);
+  EXPECT_TRUE(last[0].is_valid());
+  ASSERT_EQ(last[0].matches().rows(), all[2].matches().rows());
+  EXPECT_TRUE(last[0].matches() == all[2].matches());
+  EXPECT_TRUE(last[0].fundamental() == all[2].fundamental());
+}
+
+TEST(ViewGraphPairGeometryCalculatorTest, GivesOnlyThePairsTheGraphHas) {
+  const test_support::TwoViewPoints points = test_support::MakeTwoViewPoints(40, false, 71);
+  const domain::sfm::ViewGraph graph = GraphOf(points, 10);
+
+  EXPECT_EQ(ViewGraphPairGeometryCalculator::Run(graph, 0, 5).size(), 1u);
+  EXPECT_TRUE(ViewGraphPairGeometryCalculator::Run(graph, 1, 5).empty());
+  EXPECT_TRUE(ViewGraphPairGeometryCalculator::Run(graph, 7, 1).empty());
+  EXPECT_TRUE(ViewGraphPairGeometryCalculator::Run(graph, 0, 0).empty());
 }
 
 }  // namespace phase::core::geometry

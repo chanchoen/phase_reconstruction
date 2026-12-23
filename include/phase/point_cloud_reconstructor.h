@@ -16,6 +16,7 @@ class PointCloudReconstructor {
   explicit PointCloudReconstructor(const std::filesystem::path& models_directory);
 
   std::shared_ptr<const ReconstructedPointCloud> Run(const ImageSequence& images,
+                                                     ImageOrder image_order,
                                                      ReconstructionObserver& observer,
                                                      std::stop_token stop_token) const;
 

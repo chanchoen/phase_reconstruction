@@ -8,6 +8,7 @@
 #include "apps/library/decode_images_use_case.h"
 #include "apps/library/estimate_depth_use_case.h"
 #include "apps/library/progress_reporter_with_observer.h"
+#include "apps/library/sfm_matcher_choice_calculator.h"
 #include "apps/library/solve_poses_use_case.h"
 #include "domain/frame/view_image_source.h"
 
@@ -41,7 +42,7 @@ void ReconstructedSurface::set_view_image_cache(
 std::optional<ReconstructedSurface> SurfaceReconstructionOrchestrator::Run(
     const StructureFromMotionPorts& structure_from_motion_ports,
     core::ports::DepthEstimatorFactory& depth_estimator_factory, const ImageSequence& images,
-    ReconstructionObserver& observer, std::stop_token stop_token) {
+    ImageOrder image_order, ReconstructionObserver& observer, std::stop_token stop_token) {
   ReconstructedSurface surface;
   surface.set_view_image_cache(std::make_shared<core::cache::ViewImageCache>());
   const std::optional<domain::frame::CaptureSet> frames = DecodeImagesUseCase::Run(
@@ -54,8 +55,8 @@ std::optional<ReconstructedSurface> SurfaceReconstructionOrchestrator::Run(
   if (frames->image_names().size() < images.size()) {
     observer.OnUndecodableImages(images.size() - frames->image_names().size(), images.size());
   }
-  surface.solved() = SolvePoses(structure_from_motion_ports, *frames, surface.view_image_cache(),
-                                observer, stop_token);
+  surface.solved() = SolvePoses(structure_from_motion_ports, *frames, image_order,
+                                surface.view_image_cache(), observer, stop_token);
   if (surface.solved().is_stopped() || stop_token.stop_requested()) {
     return std::nullopt;
   }
@@ -74,7 +75,7 @@ std::optional<ReconstructedSurface> SurfaceReconstructionOrchestrator::Run(
 
 core::module::PoseSolveWithSfmResult SurfaceReconstructionOrchestrator::SolvePoses(
     const StructureFromMotionPorts& structure_from_motion_ports,
-    const domain::frame::CaptureSet& frames,
+    const domain::frame::CaptureSet& frames, ImageOrder image_order,
     std::shared_ptr<core::cache::ViewImageCache> view_image_cache, ReconstructionObserver& observer,
     std::stop_token stop_token) {
   std::map<std::string, std::shared_ptr<const domain::frame::ViewImageSource>> sources;
@@ -82,6 +83,7 @@ core::module::PoseSolveWithSfmResult SurfaceReconstructionOrchestrator::SolvePos
     sources.emplace(frames.image_names()[view_index], frames.views()[view_index].image().source());
   }
   core::module::PoseSolveWithSfmOptions options;
+  options.set_matcher(SfmMatcherChoiceCalculator::Run(image_order, frames.image_names().size()));
   options.set_stored_images(sources);
   options.set_view_image_cache(std::move(view_image_cache));
   return SolvePosesUseCase::Run(

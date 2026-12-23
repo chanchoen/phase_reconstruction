@@ -9,6 +9,8 @@
 
 namespace phase {
 
+enum class ImageOrder { kInSequence, kAnyOrder };
+
 class ImageSequence {
  public:
   virtual ~ImageSequence() = default;

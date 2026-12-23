@@ -19,6 +19,7 @@ class GaussianSplatReconstructor {
   explicit GaussianSplatReconstructor(const std::filesystem::path& models_directory);
 
   std::shared_ptr<const ReconstructedGaussianSplats> Run(const ImageSequence& images,
+                                                         ImageOrder image_order,
                                                          GaussianSplatQuality quality,
                                                          std::size_t iterations_per_image,
                                                          ReconstructionObserver& observer,

@@ -137,7 +137,10 @@ FeatureMatchingResult FeatureMatchingFlow::Run(
   }
   stages.Finish("feature matching");
   extracted.reset();
-  result.graph().pairs() = geometry::ViewGraphPairGeometryCalculator::Run(result.graph());
+  if (!VerifyPairs(progress_reporter->GenerateSubReporter(kMatchingEnd_, 1.0f), stop_token,
+                   &result)) {
+    return result;
+  }
   stages.Finish("geometric verification");
   progress_reporter->Report(1.0f);
   return result;
@@ -356,6 +359,28 @@ domain::sfm::ViewGraphPair FeatureMatchingFlow::GeneratePair(std::size_t first_i
   pair.set_first_image(first_image);
   pair.set_second_image(second_image);
   return pair;
+}
+
+bool FeatureMatchingFlow::VerifyPairs(std::shared_ptr<ports::ProgressReporter> progress_reporter,
+                                      std::stop_token stop_token, FeatureMatchingResult* result) {
+  const domain::sfm::ViewGraph& graph = result->graph();
+  const std::size_t pair_count = graph.pairs().size();
+  std::vector<domain::sfm::ViewGraphPair> verified;
+  verified.reserve(pair_count);
+  for (std::size_t first = 0; first < pair_count; first += kPairsPerVerification_) {
+    if (stop_token.stop_requested()) {
+      result->set_is_stopped(true);
+      return false;
+    }
+    std::vector<domain::sfm::ViewGraphPair> pairs =
+        geometry::ViewGraphPairGeometryCalculator::Run(graph, first, kPairsPerVerification_);
+    for (domain::sfm::ViewGraphPair& pair : pairs) {
+      verified.push_back(std::move(pair));
+    }
+    progress_reporter->ReportSteps(verified.size(), pair_count);
+  }
+  result->graph().pairs() = std::move(verified);
+  return true;
 }
 
 }  // namespace phase::core::module

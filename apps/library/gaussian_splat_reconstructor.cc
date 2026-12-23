@@ -13,14 +13,15 @@ GaussianSplatReconstructor::GaussianSplatReconstructor(
     : models_directory_(models_directory) {}
 
 std::shared_ptr<const ReconstructedGaussianSplats> GaussianSplatReconstructor::Run(
-    const ImageSequence& images, GaussianSplatQuality quality, std::size_t iterations_per_image,
-    ReconstructionObserver& observer, std::stop_token stop_token) const {
+    const ImageSequence& images, ImageOrder image_order, GaussianSplatQuality quality,
+    std::size_t iterations_per_image, ReconstructionObserver& observer,
+    std::stop_token stop_token) const {
   const std::shared_ptr<core::ports::DepthEstimatorFactory> depth_estimator_factory =
       apps::library::DepthEstimatorFactoryComposer::Run(models_directory_);
   infrastructure::splat::SplatRasterizerFactoryWithVulkan rasterizer_factory;
   return apps::library::GaussianSplatReconstructionOrchestrator::Run(
       apps::library::StructureFromMotionComposer::Run(), *depth_estimator_factory,
-      rasterizer_factory, quality, iterations_per_image, images, observer, stop_token);
+      rasterizer_factory, quality, iterations_per_image, images, image_order, observer, stop_token);
 }
 
 }  // namespace phase

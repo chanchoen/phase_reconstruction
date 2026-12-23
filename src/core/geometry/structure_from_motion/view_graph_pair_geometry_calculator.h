@@ -10,7 +10,9 @@ namespace phase::core::geometry {
 
 class ViewGraphPairGeometryCalculator {
  public:
-  static std::vector<domain::sfm::ViewGraphPair> Run(const domain::sfm::ViewGraph& graph);
+  static std::vector<domain::sfm::ViewGraphPair> Run(const domain::sfm::ViewGraph& graph,
+                                                     std::size_t first_pair,
+                                                     std::size_t pair_count);
 
  private:
   static domain::sfm::ViewGraphPair VerifyPair(const domain::sfm::ViewGraph& graph,

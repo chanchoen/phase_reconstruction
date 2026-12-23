@@ -20,7 +20,7 @@ TEST(GaussianSplatReconstructorTest, RefusesToStartWithoutTheDepthModel) {
   test_support::RecordingObserver observer;
   std::string failure;
   try {
-    reconstructor.Run(images, GaussianSplatQuality::kDraft,
+    reconstructor.Run(images, ImageOrder::kAnyOrder, GaussianSplatQuality::kDraft,
                       GaussianSplatReconstructor::kDefaultIterationsPerImage_, observer, {});
   } catch (const std::runtime_error& error) {
     failure = error.what();

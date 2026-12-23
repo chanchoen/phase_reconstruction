@@ -1,5 +1,6 @@
 #include "core/geometry/structure_from_motion/view_graph_pair_geometry_calculator.h"
 
+#include <algorithm>
 #include <cstdint>
 
 #include "core/geometry/structure_from_motion/two_view_geometry_calculator_with_ransac.h"
@@ -9,12 +10,14 @@
 namespace phase::core::geometry {
 
 std::vector<domain::sfm::ViewGraphPair> ViewGraphPairGeometryCalculator::Run(
-    const domain::sfm::ViewGraph& graph) {
-  std::vector<domain::sfm::ViewGraphPair> verified(graph.pairs().size());
+    const domain::sfm::ViewGraph& graph, std::size_t first_pair, std::size_t pair_count) {
+  const std::size_t begin = std::min(first_pair, graph.pairs().size());
+  std::vector<domain::sfm::ViewGraphPair> verified(
+      std::min(pair_count, graph.pairs().size() - begin));
   tbb::parallel_for(tbb::blocked_range<std::size_t>(0, verified.size(), kPairsPerTask_),
-                    [&graph, &verified](const tbb::blocked_range<std::size_t>& range) {
+                    [&graph, &verified, begin](const tbb::blocked_range<std::size_t>& range) {
                       for (std::size_t pair = range.begin(); pair < range.end(); ++pair) {
-                        verified[pair] = VerifyPair(graph, pair);
+                        verified[pair] = VerifyPair(graph, begin + pair);
                       }
                     });
   return verified;

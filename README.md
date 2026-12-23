@@ -475,7 +475,8 @@ phase_package_depth_model(my_app)      # models/depth_anything/ beside my_app
 #include "phase/point_cloud_reconstructor.h"
 
 const phase::PointCloudReconstructor reconstructor(program_directory / "models");
-const auto cloud = reconstructor.Run(images, observer, stop_token);
+const auto cloud =
+    reconstructor.Run(images, phase::ImageOrder::kInSequence, observer, stop_token);
 ```
 
 The library takes decoded images only. Reading photo files and videos is the caller's part: the
@@ -488,8 +489,16 @@ caller's `phase::ImageSequence`:
 | `Name(index)` | The file name in UTF-8, without its folder. It appears in messages, and two images can share it. |
 | `Decode(index)` | A `phase::DecodedImage`: 8-bit RGB at full size, row by row from the top, upright (EXIF orientation applied); `width * height * 3` values moved in through `pixels()`. `std::nullopt` when the image cannot be decoded: it is left out and counted. Called from several threads at once. |
 
-Images are used in the order of the sequence, which is the order they were taken in; the library does
-not sort them. They must come from one camera with fixed settings.
+The library does not sort the images, and they must come from one camera with fixed settings.
+`phase::ImageOrder` says what the order of the sequence means:
+
+| `ImageOrder` | The sequence | Matching |
+|---|---|---|
+| `kInSequence` | In the order the images were taken in, as the frames of a video are | Each image with the images near it in the sequence, as `--matcher sequential` does |
+| `kAnyOrder` | In an order that says nothing, such as photos of several people or file names that do not follow the shooting | Every pair of up to 200 images; above that, each image with the 100 images most similar to it |
+
+`kAnyOrder` matches more pairs, so the pose step takes longer. Progress goes on and a stop request is
+answered while the pairs are matched and verified.
 
 For a video, decode its frames at `phase::VideoKeyframeSelector::kFramesPerSecond_` (10 per
 second) and let the selector choose the frames to reconstruct from, by the rule the CLI uses
@@ -520,7 +529,8 @@ and returns them in memory instead of writing a PLY file:
 
 const phase::GaussianSplatReconstructor reconstructor(program_directory / "models");
 const auto splats =
-    reconstructor.Run(images, phase::GaussianSplatQuality::kStandard,
+    reconstructor.Run(images, phase::ImageOrder::kInSequence,
+                      phase::GaussianSplatQuality::kStandard,
                       phase::GaussianSplatReconstructor::kDefaultIterationsPerImage_, observer,
                       stop_token);
 ```

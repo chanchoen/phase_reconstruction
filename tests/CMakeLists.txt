@@ -24,6 +24,7 @@ add_executable(phase_unit_test
 	apps/library/reconstructed_gaussian_splats_test.cc
 	apps/library/reconstructed_point_cloud_converter_test.cc
 	apps/library/reconstructed_point_cloud_test.cc
+	apps/library/sfm_matcher_choice_calculator_test.cc
 	apps/library/solve_poses_use_case_test.cc
 	apps/library/structure_from_motion_composer_test.cc
 	apps/library/surface_reconstruction_orchestrator_test.cc

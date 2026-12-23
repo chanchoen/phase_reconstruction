@@ -36,12 +36,12 @@ class SurfaceReconstructionOrchestrator {
   static std::optional<ReconstructedSurface> Run(
       const StructureFromMotionPorts& structure_from_motion_ports,
       core::ports::DepthEstimatorFactory& depth_estimator_factory, const ImageSequence& images,
-      ReconstructionObserver& observer, std::stop_token stop_token);
+      ImageOrder image_order, ReconstructionObserver& observer, std::stop_token stop_token);
 
  private:
   static core::module::PoseSolveWithSfmResult SolvePoses(
       const StructureFromMotionPorts& structure_from_motion_ports,
-      const domain::frame::CaptureSet& frames,
+      const domain::frame::CaptureSet& frames, ImageOrder image_order,
       std::shared_ptr<core::cache::ViewImageCache> view_image_cache,
       ReconstructionObserver& observer, std::stop_token stop_token);
 };

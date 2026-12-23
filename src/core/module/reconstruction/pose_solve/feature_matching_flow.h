@@ -88,6 +88,7 @@ class FeatureMatchingFlow {
                                    std::stop_token stop_token);
 
   static constexpr int kMinSequentialOverlap_ = 1;
+  static constexpr std::size_t kPairsPerVerification_ = 256;
 
  private:
   struct ImageSize {
@@ -135,6 +136,8 @@ class FeatureMatchingFlow {
                                  std::vector<domain::sfm::ViewGraphPair>* pairs);
   static std::vector<std::size_t> CalculateSequentialOffsets(int sequential_overlap);
   static domain::sfm::ViewGraphPair GeneratePair(std::size_t first_image, std::size_t second_image);
+  static bool VerifyPairs(std::shared_ptr<ports::ProgressReporter> progress_reporter,
+                          std::stop_token stop_token, FeatureMatchingResult* result);
 
   static constexpr std::size_t kImagesPerChunk_ = 32;
   static constexpr double kDefaultFocalLengthFactor_ = 1.2;

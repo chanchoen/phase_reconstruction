@@ -14,14 +14,14 @@ PointCloudReconstructor::PointCloudReconstructor(const std::filesystem::path& mo
     : models_directory_(models_directory) {}
 
 std::shared_ptr<const ReconstructedPointCloud> PointCloudReconstructor::Run(
-    const ImageSequence& images, ReconstructionObserver& observer,
+    const ImageSequence& images, ImageOrder image_order, ReconstructionObserver& observer,
     std::stop_token stop_token) const {
   const std::shared_ptr<core::ports::DepthEstimatorFactory> depth_estimator_factory =
       apps::library::DepthEstimatorFactoryComposer::Run(models_directory_);
   const std::optional<apps::library::ReconstructedSurface> surface =
       apps::library::SurfaceReconstructionOrchestrator::Run(
           apps::library::StructureFromMotionComposer::Run(), *depth_estimator_factory, images,
-          observer, stop_token);
+          image_order, observer, stop_token);
   if (!surface.has_value()) {
     return nullptr;
   }

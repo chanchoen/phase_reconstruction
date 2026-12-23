@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -24,24 +25,39 @@ class SurfaceReconstructionOrchestratorTest : public ::testing::Test {
   SurfaceReconstructionOrchestratorTest() {
     ports_.set_feature_extractor(
         std::make_shared<phase::test_support::FakeImageFeatureExtractor>());
-    ports_.set_feature_matcher(std::make_shared<phase::test_support::FakeImageFeatureMatcher>());
+    ports_.set_feature_matcher(feature_matcher_);
     ports_.set_sparse_mapper(std::make_shared<phase::test_support::FakeSparseMapper>());
   }
 
   std::string FailureOf(const ImageSequence& images) {
     try {
-      SurfaceReconstructionOrchestrator::Run(ports_, depth_estimator_factory_, images, observer_,
-                                             {});
+      SurfaceReconstructionOrchestrator::Run(ports_, depth_estimator_factory_, images,
+                                             ImageOrder::kInSequence, observer_, {});
     } catch (const std::runtime_error& error) {
       return error.what();
     }
     return std::string();
   }
 
+  std::size_t MatchedPairCountOf(ImageOrder image_order) {
+    const test_support::FakeImageSequence images(std::vector<std::string>(kImageCount_, "a"),
+                                                 DecodeSmallImage);
+    try {
+      SurfaceReconstructionOrchestrator::Run(ports_, depth_estimator_factory_, images, image_order,
+                                             observer_, {});
+    } catch (const std::exception&) {}
+    return feature_matcher_->pair_count;
+  }
+
   static std::optional<DecodedImage> DecodeSmallImage(std::size_t) {
     return test_support::MakeGrayImage(32, 16);
   }
 
+  static constexpr std::size_t kImageCount_ = 14;
+  static constexpr std::size_t kAllPairCount_ = kImageCount_ * (kImageCount_ - 1) / 2;
+
+  const std::shared_ptr<phase::test_support::FakeImageFeatureMatcher> feature_matcher_ =
+      std::make_shared<phase::test_support::FakeImageFeatureMatcher>();
   StructureFromMotionPorts ports_;
   phase::test_support::FixedDepthEstimatorFactory depth_estimator_factory_{nullptr, "no model"};
   test_support::RecordingObserver observer_;
@@ -75,9 +91,20 @@ TEST_F(SurfaceReconstructionOrchestratorTest, GivesNothingAndDecodesNothingWhenS
   stop.request_stop();
   const test_support::FakeImageSequence images({"a", "b"}, DecodeSmallImage);
   EXPECT_FALSE(SurfaceReconstructionOrchestrator::Run(ports_, depth_estimator_factory_, images,
-                                                      observer_, stop.get_token())
+                                                      ImageOrder::kInSequence, observer_,
+                                                      stop.get_token())
                    .has_value());
   EXPECT_EQ(images.decode_count(), 0u);
+}
+
+TEST_F(SurfaceReconstructionOrchestratorTest, MatchesNeighboursWhenTheImagesAreInSequence) {
+  const std::size_t pair_count = MatchedPairCountOf(ImageOrder::kInSequence);
+  EXPECT_GT(pair_count, 0u);
+  EXPECT_LT(pair_count, kAllPairCount_);
+}
+
+TEST_F(SurfaceReconstructionOrchestratorTest, MatchesEveryPairWhenTheImagesAreInAnyOrder) {
+  EXPECT_EQ(MatchedPairCountOf(ImageOrder::kAnyOrder), kAllPairCount_);
 }
 
 }  // namespace phase::apps::library

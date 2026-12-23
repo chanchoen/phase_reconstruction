@@ -19,6 +19,7 @@
 #include "domain/frame/stored_image_size_policy.h"
 #include "test_support/fake_image_feature_extractor.h"
 #include "test_support/fake_image_feature_matcher.h"
+#include "test_support/recording_progress_reporter.h"
 #include "test_support/scoped_temp_directory.h"
 #include "test_support/stored_image_test_support.h"
 
@@ -36,6 +37,7 @@ using domain::sfm::SfmCameraModel;
 using domain::sfm::SfmMatcher;
 using phase::test_support::FakeImageFeatureExtractor;
 using phase::test_support::FakeImageFeatureMatcher;
+using phase::test_support::RecordingProgressReporter;
 using phase::test_support::ScopedTempDirectory;
 
 static std::vector<std::string> WriteImages(const std::filesystem::path& directory,
@@ -62,6 +64,23 @@ static FeatureMatchingResult RunFlow(const std::filesystem::path& image_root,
   return FeatureMatchingFlow::Run(ImagesIn(image_root), names, options, extractor, matcher,
                                   std::make_shared<ports::NullProgressReporter>(), stop_token);
 }
+
+class VerificationStoppingProgressReporter final : public ports::ProgressReporter {
+ public:
+  explicit VerificationStoppingProgressReporter(std::stop_source stop_source)
+      : stop_source_(std::move(stop_source)) {}
+
+  void Report(float fraction) override {
+    if (fraction > kVerificationFraction_) {
+      stop_source_.request_stop();
+    }
+  }
+
+  static constexpr float kVerificationFraction_ = 0.81f;
+
+ private:
+  std::stop_source stop_source_;
+};
 
 static std::set<std::pair<std::size_t, std::size_t>> PairsOf(const domain::sfm::ViewGraph& graph) {
   std::set<std::pair<std::size_t, std::size_t>> pairs;
@@ -188,6 +207,48 @@ TEST(FeatureMatchingFlowTest, StopsWhenAsked) {
   stop.request_stop();
   const FeatureMatchingResult result =
       RunFlow(root.path(), names, FeatureMatchingOptions(), stop.get_token());
+  EXPECT_TRUE(result.is_stopped());
+  EXPECT_EQ(result.failure(), FeatureMatchingFailure::kNone);
+}
+
+TEST(FeatureMatchingFlowTest, ReportsProgressWhileItVerifiesThePairs) {
+  const ScopedTempDirectory root;
+  const std::vector<std::string> names = WriteImages(root.path(), 24, 32, 24);
+  FeatureMatchingOptions options;
+  options.set_matcher(SfmMatcher::kExhaustive);
+  FakeImageFeatureExtractor extractor;
+  FakeImageFeatureMatcher matcher;
+  const std::shared_ptr<RecordingProgressReporter> progress =
+      std::make_shared<RecordingProgressReporter>();
+  const FeatureMatchingResult result = FeatureMatchingFlow::Run(
+      ImagesIn(root.path()), names, options, extractor, matcher, progress, {});
+
+  ASSERT_EQ(result.failure(), FeatureMatchingFailure::kNone);
+  ASSERT_GT(result.graph().pairs().size(), FeatureMatchingFlow::kPairsPerVerification_);
+  std::size_t verification_report_count = 0;
+  for (const float fraction : progress->fractions()) {
+    if (fraction > VerificationStoppingProgressReporter::kVerificationFraction_ &&
+        fraction < 0.999f) {
+      ++verification_report_count;
+    }
+  }
+  EXPECT_GE(verification_report_count, 1u);
+  EXPECT_FLOAT_EQ(progress->latest(), 1.0f);
+}
+
+TEST(FeatureMatchingFlowTest, StopsWhileItVerifiesThePairs) {
+  const ScopedTempDirectory root;
+  const std::vector<std::string> names = WriteImages(root.path(), 24, 32, 24);
+  FeatureMatchingOptions options;
+  options.set_matcher(SfmMatcher::kExhaustive);
+  FakeImageFeatureExtractor extractor;
+  FakeImageFeatureMatcher matcher;
+  std::stop_source stop;
+  const FeatureMatchingResult result = FeatureMatchingFlow::Run(
+      ImagesIn(root.path()), names, options, extractor, matcher,
+      std::make_shared<VerificationStoppingProgressReporter>(stop), stop.get_token());
+
+  EXPECT_EQ(matcher.run_count, 1u);
   EXPECT_TRUE(result.is_stopped());
   EXPECT_EQ(result.failure(), FeatureMatchingFailure::kNone);
 }
